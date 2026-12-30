@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 
 from .audio import FRAME_MS, OpusCodec, pcm_duration_s, pcm_rms
@@ -44,6 +45,7 @@ class DeviceSession:
         self._peak_rms = 0.0
         self._process_task: asyncio.Task | None = None
         self._pending_approval: asyncio.Future[bool] | None = None
+        self._ack_task: asyncio.Task | None = None
         self._send_lock = asyncio.Lock()
         self.closed = False
 
@@ -96,6 +98,24 @@ class DeviceSession:
         else:
             log.info("unhandled device message type=%s", mtype)
 
+    async def _reopen_listen(self) -> None:
+        """Ask device to reopen mic (follow-up window / after wake ack)."""
+        self._pcm = bytearray(); self._heard_speech = False
+        self._silence_s = 0.0; self._speech_frames = 0; self._peak_rms = 0.0
+        # Shorter grace after ack: user is cued and about to speak.
+        self._listen_frames = int(1.5 * 1000 / FRAME_MS)
+        self.listening = True
+        await self._send_json({"type": "listen", "state": "start",
+                               "mode": "auto", "session_id": self.session_id})
+        log.info("listen reopened (awaiting speech)")
+
+    async def _wake_ack(self) -> None:
+        try:
+            await self.speak("收到，請指示。")
+            await self._reopen_listen()
+        except Exception as exc:
+            log.warning("wake ack failed: %s", exc)
+
     async def _on_hello(self, obj: dict) -> None:
         log.info("hello from device: %s", {k: obj.get(k) for k in ("version", "transport")})
         await self._send_json({
@@ -113,6 +133,9 @@ class DeviceSession:
     async def _on_listen(self, obj: dict) -> None:
         state = obj.get("state")
         if state == "start":
+            if self._ack_task and not self._ack_task.done():
+                log.info("listen start deferred until wake ack finishes")
+                return
             self.listening = True
             self._pcm = bytearray()
             self._heard_speech = False
@@ -128,6 +151,9 @@ class DeviceSession:
         elif state == "detect":
             # Wake-word detection notice from device; nothing to do but log.
             log.info("wake word detected: %s", obj.get("text"))
+            if not (self._ack_task and not self._ack_task.done()):
+                self.listening = False
+                self._ack_task = asyncio.create_task(self._wake_ack())
         else:
             log.info("listen state=%s", state)
 
@@ -178,8 +204,10 @@ class DeviceSession:
 
     # -- pipeline ---------------------------------------------------------
     async def _process_utterance(self, pcm: bytes) -> None:
+        t0 = time.monotonic()
         try:
             text = (await self.stt.transcribe(pcm)).strip()
+            log.info("STT took %.1fs", time.monotonic() - t0)
         except Exception as exc:
             log.exception("STT failed: %s", exc)
             await self.speak("抱歉，我沒聽清楚，再說一次好嗎？")
@@ -187,6 +215,7 @@ class DeviceSession:
         log.info("STT: %s", text)
         if not text:
             await self.speak("我沒聽清楚，再說一次好嗎？")
+            await self._reopen_listen()
             return
         await self._send_json({"type": "stt", "text": text,
                                "session_id": self.session_id})
@@ -198,6 +227,7 @@ class DeviceSession:
             self._pending_approval.set_result(bool(decision))
             return
 
+        t1 = time.monotonic()
         try:
             reply = await self.hermes.ask(
                 text,
@@ -212,12 +242,14 @@ class DeviceSession:
             await self.speak("後端連不上，稍後再試。")
             return
 
+        log.info("Hermes took %.1fs", time.monotonic() - t1)
         spoken, full = split_summary_full(reply)
         log.info("reply spoken=%r full=%s", spoken, "yes" if full else "no")
         if full:
             await send_telegram(self.cfg, full)
             spoken = spoken + "，全文已傳到 Telegram。"
         await self.speak(spoken)
+        await self._reopen_listen()
 
     async def _ask_approval(self, description: str) -> bool:
         """Ask by voice and wait for the next utterance. Timeout = deny."""
