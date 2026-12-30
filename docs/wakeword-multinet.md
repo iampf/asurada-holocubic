@@ -81,3 +81,105 @@ scripts/build-wake.sh ./wakeword multinet
   起頭與日常對話的碰撞要實測調門檻。
 - mn7_data 2.66 MB 放 SD，載入時間與 PSRAM 佔用比 WakeNet 大。
 - 官方 App 更新覆蓋 wake.so，需重放；官方若改 Lua API 需跟進。
+
+## 2026-12-30 真機崩潰除錯紀錄
+
+### 症狀
+
+第一版 MultiNet 部署包（`wake.so` 246,288 bytes，SHA256
+`70f3262129e15bdd5c06c0e5b0b9d186bf7dec7b590fb3aa6287feb964ede889`）
+複製到裝置後，重開小智 App 直接重開機（20:32 回報）。還原官方附帶
+`wake.so` 後正常（20:34）。尚未取得裝置 serial log，崩潰點（模組
+載入 / `start` 初始化 / capture task 首次 `detect`）未知；以下為
+靜態分析與防護修復，修復版待真機驗證，不宣稱已修好。
+
+### 靜態驗證（已排除）
+
+- 三個 `wake.so`（官方附帶 154,912 / 本機官方重編 171,936 /
+  MultiNet 第一版 246,288 bytes）皆 Xtensa ELF32 DYN、無 `.dynamic`、
+  dynsym 只有四個 ABI export 且函式大小相同、無未定義符號；
+  relocation 全為 `R_XTENSA_RELATIVE`（526 / 526 / 747 條）。
+- `mn7_cn` 四檔與 esp-sr 2.4.6 原檔逐 byte 相同
+  （`mn7_data` 2,659,972、`mn7_index` 4,656、`vocab` 6,601、
+  `_MODEL_INFO_` 158 bytes，內容 `MN7_v1_chinese_8_0.9_0.90`）；
+  index 194 筆 × 24 bytes，size 總和恰為 data 大小。
+- 模型路徑正確：MultiNet7 `create` 以 `%s/%s/mn7_%s`
+  （base=`/sd/apps/xiaozhi/wake`、model=`mn7_cn`）開
+  `mn7_index`/`mn7_data`，`vocab` 另開；自建 `srmodel_list_t`
+  與 esp-sr SD 模式等價（`model_data=NULL` 正常），
+  `_MODEL_INFO_` 格式無誤。`CONFIG_MODEL_IN_SDCARD=1`、
+  `CONFIG_SR_MN_CN_MULTINET7_QUANT=1` 已確認。
+- MultiNet API 用法符合 header/範例：
+  `esp_mn_handle_from_name("mn7_cn")` → `create("mn7_cn", 6000)` →
+  `esp_mn_commands_alloc` → `clear` → `add(1, "hei a si la")` →
+  `update`（回 NULL 為成功）→ `set_det_threshold(0.20)`。
+- PIC：`libmultinet.a`/`libfst.a` 中帶函式指標的
+  `.rodata.esp_sr_multinet{5,6,7}_*`、`.rodata.element_{a,b}` 已改名
+  `.data.*`；其餘 `.rodata.*` 為字串/常數表。`fdopen/fgets/fprintf/
+  fwrite/rand/time` 未鏈入最終 ELF（map 查無），不存在與自訂
+  `FILE*` shim 混用問題。feed 格式（16 kHz int16 chunk）與
+  WakeNet 共用同一 capture 路徑，未改。
+
+### 最可能根因（依可能性排序，未證實）
+
+1. **`fread` shim 只做一次 host `file.read`**：host API 回傳
+   `out_read`，允許短讀。WakeNet 最大模型 item 約 12.8 KB，
+   MultiNet7 最大 item（`embedding`/`conv1d4_w`）約 156 KB，
+   且 esp-sr 依序解析 `mn7_data` 194 個 item、不檢查 `fread`
+   回傳值；任一短讀讓後續 item 全部錯位，`create` 內未檢查的
+   cJSON/矩陣解析隨即崩潰。
+2. **PSRAM 不足 / 大塊配置失敗**：權重約 2.66 MB 全載入 PSRAM，
+   加執行期緩衝與 FST；`create` 對 cJSON item 不做 NULL 檢查，
+   OOM 直接 dereference NULL 崩潰而非回錯誤。
+3. **capture task stack 8192 不足**：官方 Lua 固定傳
+   `task_stack=8192`（WakeNet 夠用）；MultiNet7 `detect` 呼叫鏈
+   深得多，stack overflow 同樣表現為重開機。
+4. **`wake_vformat` 不支援 `%f`**：MultiNet 會印
+   `set det threshold to %f`、`time out:%.1f s`；舊 formatter 不消耗
+   double 參數，後續 varargs 錯位（本例浮點都在最後，較不像主因；
+   `%lld/%zu` 同樣只按 32-bit 讀）。
+5. **assert/ESP_ERROR_CHECK 無限 delay**：MultiNet 若觸發 assert，
+   舊 shim 只印一行就無限迴圈，可能被 watchdog 重開機，且不印
+   檔案/行號。
+6. 次要：`esp_mn_commands_free` 無條件呼叫（alloc 失敗或重複
+   deinit 有 double-free 風險）、`strdup(NULL)`/`puts(NULL)` 崩潰、
+   模型檔截斷未預檢。
+
+### 修復版 0.5.1-multinet-debug（`scripts/multinet_patch.py`）
+
+- `fread` 迴圈讀滿請求或 EOF/錯誤；短讀印 log；`fopen` 印路徑。
+- 逐步 log（前綴 `[wake.so][mn-debug]`）：module create、init begin
+  （模型/路徑/命令詞/四檔大小）、heap 快照（PSRAM free/largest、
+  internal/default free）、handle、create begin/done、geometry、
+  commands alloc/add/update、phrase ready、capture_start
+  requested/effective stack、capture task start、first detect
+  begin/done、deinit。
+- 預檢不崩潰：模型檔大小（index 須為 24 的倍數、data ≥1 MB、
+  vocab ≥1 KB、info ≥8 bytes）與 PSRAM free <3.6 MB 時回錯誤
+  而非進入 `create`；iface 函式指標、geometry（16000 Hz、
+  chunk 128–4096）、clear/add/update/threshold 回傳值逐項檢查。
+- capture stack 下限強制 32768（PSRAM），不理官方 Lua 的 8192。
+- `wake_vformat` 正確消耗 `%f/%e/%g`、`%lld/%zu`、`*` 寬度/精度。
+- assert/ESP_ERROR_CHECK 印檔案:行號 函式: 運算式後才停駐。
+- `commands_ready` 旗標防 double-free；`strdup/strncat/atof/
+  esp_log_write/puts` 空指標防護。
+- 產物：`wake.so` 252,632 bytes，SHA256
+  `48b0fd9bc63f44ebe7956adf17bf753cf7cc894c4513f6861321762c411a00c9`；
+  `.data` 0x29e8、`.rodata` 0x4c08、`.bss` 0x650、`.text` 0x33b6a；
+  798 條 relocation 全 `R_XTENSA_RELATIVE`；四個 ABI export 大小
+  不變；無未定義符號。
+
+### 測試順序（先 A 後 B）
+
+- **A** `wakeword/test-a-official-rebuild.zip`（84,495 bytes）：本機編的
+  官方原版 `wake.so`（171,936 bytes，SHA256
+  `2d648c29f949b5f3b34b29b8f9d0813b7003a5b3aa197d119fb1592d95e78782`）。
+  只換 `wake.so`，重開 App 喊 Hi ESP/你好小智，驗證工具鏈產物
+  能在真機載入。A 失敗就還原官方附帶版，不要測 B。
+- **B** `wakeword/test-b-multinet-debug.zip`（2,275,409 bytes）：修復版
+  MultiNet `wake.so` + `wake/mn7_cn/` 四檔。A 通過後才部署，喊
+  「Hey 阿斯拉」，保存裝置 log 中所有 `[mn-debug]` 行；若仍
+  重開機，最後一行 log 即崩潰點（判讀表在 B 包 README）。
+
+還原方式不變：官方備份 `wake.so` 蓋回、重開 App
+（`mn7_cn/` 留著無害）。重開機就停，不要反覆試同一版。
