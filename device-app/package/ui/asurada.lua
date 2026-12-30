@@ -309,8 +309,8 @@ function M.new(cfg)
     -- bright, translucent black when dim/error-off.
     local wash = math.floor((red_b - 0.55) * 110)
     if wash > 4 then
-      rect(14, 96, 88, 50, RED, 6, math.min(70, wash))
-      rect(W - 102, 96, 88, 50, RED, 6, math.min(70, wash))
+      rect(20, 83, 72, 46, RED, 6, math.min(70, wash))
+      rect(W - 92, 83, 72, 46, RED, 6, math.min(70, wash))
     elseif wash < -4 then
       rect(14, 96, 88, 50, 0x000000, 6, math.min(120, -wash))
       rect(W - 102, 96, 88, 50, 0x000000, 6, math.min(120, -wash))
