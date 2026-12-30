@@ -183,3 +183,17 @@ scripts/build-wake.sh ./wakeword multinet
 
 還原方式不變：官方備份 `wake.so` 蓋回、重開 App
 （`mn7_cn/` 留著無害）。重開機就停，不要反覆試同一版。
+
+### A/B 真機結果與 C 包 (2026-12-30 20:54)
+
+A 包（本機官方重編版）成功：工具鏈/loader 無問題。B 包
+（0.5.1-multinet-debug）進 App 仍閃退重開機；使用者找不到裝置
+serial log，故 C 包改把逐步 log 同步寫到 SD
+`/sd/apps/xiaozhi/mn-debug.log`（每行 append+flush+close，
+print 保留），重開後 DevTools 開檔即可看崩潰點。
+C 包 `wakeword/test-c-multinet-debug2.zip`，wake.so 252,928 bytes，
+SHA256 `8a2b047a29ade1d97dc4dde30a0066c30d1eea6a766f7826e1a81fffb77aac9f`，
+四 ABI export 不變。AFE 需求評估：MultiNet detect 接受原始
+16kHz mono PCM（AFE 是降噪/回音消除前端，非必要條件），
+崩潰發生在進 App 階段、尚未到 detect，AFE 不是主因；
+待 C 包 log 確認崩潰點後再決定 mn6/mn5 或 AFE 路線。

@@ -11,7 +11,7 @@ def rep(old, new, cnt=1):
 
 rep('#include "esp_wn_iface.h"\n#include "esp_wn_models.h"',
     '#include "esp_wn_iface.h"\n#include "esp_wn_models.h"\n#include "esp_mn_iface.h"\n#include "esp_mn_models.h"\n#include "esp_mn_speech_commands.h"')
-rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.1-multinet-debug"')
+rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.2-multinet-debug2"')
 rep('#define WAKE_CAPTURE_DEFAULT_STACK 8192u',
     '/* MultiNet7 detect() is much deeper than WakeNet9s; the official Lua\n'
     ' * passes task_stack=8192, so raise the floor inside the module for the\n'
@@ -96,6 +96,54 @@ rep(r'''    bytes = size * nmemb;
         wake_write_text("[wake.so][mn-debug] fread short read\n");
     }
     return out_read / size;''')
+
+
+# 0.5.2: mirror every debug line to /sd/apps/xiaozhi/mn-debug.log
+# (append + write + flush + close per line) so the crash point survives
+# reboot and is readable via DevTools without serial log access.
+rep(r'''FILE *fopen(const char *path, const char *mode)''',
+    r'''static int s_mn_log_busy = 0;
+
+static void wake_sd_log(const char *text)
+{
+    void *handle = NULL;
+    size_t written = 0;
+    size_t len = 0;
+    if (!text || s_mn_log_busy || !s_host || !s_host->sd.open ||
+        !s_host->file.write || !s_host->file.close) {
+        return;
+    }
+    s_mn_log_busy = 1;
+    if (wake_file_open_path("/sd/apps/xiaozhi/mn-debug.log",
+                            MODULE_FILE_WRITE | MODULE_FILE_APPEND |
+                                MODULE_FILE_CREATE,
+                            &handle) == 0) {
+        len = strlen(text);
+        if (len) {
+            s_host->file.write(handle, text, len, &written);
+        }
+        if (s_host->file.flush) {
+            s_host->file.flush(handle);
+        }
+        s_host->file.close(handle);
+    }
+    s_mn_log_busy = 0;
+}
+
+FILE *fopen(const char *path, const char *mode)''')
+rep(r'''static void wake_write_text(const char *text)
+{
+    if (s_host && s_host->serial.print && text) {
+        s_host->serial.print(text);
+    }
+}''',
+    r'''static void wake_write_text(const char *text)
+{
+    if (s_host && s_host->serial.print && text) {
+        s_host->serial.print(text);
+    }
+    wake_sd_log(text);
+}''')
 
 # 2) wake_vformat(): consume %f/%e/%g (double), %lld/%zu length modifiers
 #    and *-width/precision correctly. The official formatter printed "%f"
@@ -302,6 +350,10 @@ rep(r'''static void wake_trace(wake_instance_t *inst, const char *msg)
     const module_host_api_v2 *host = inst ? inst->host : s_host;
     if (host && host->serial.println && msg) {
         host->serial.println(msg);
+    }
+    if (msg) {
+        wake_sd_log(msg);
+        wake_sd_log("\\n");
     }
 }
 
@@ -616,7 +668,7 @@ rep('    if (stack_bytes < (int)WAKE_CAPTURE_DEFAULT_STACK) stack_bytes = (int)W
 rep('        host->serial.println("[wake.so] capture task start");',
     '        host->serial.println("[wake.so][mn-debug] capture task start");')
 s = s.replace('[wake.so] create MultiNet7 mn7_cn Hey Asurada sdcard',
-              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.1-multinet-debug')
+              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.2-multinet-debug2')
 
 # timeout clean + extra shims
 s = s.replace("state = inst->iface->detect(inst->model_data, inst->chunk_scratch);",
