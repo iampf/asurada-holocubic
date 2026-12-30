@@ -39,6 +39,9 @@ def flood_bg(a: np.ndarray) -> np.ndarray:
     sat = a.max(2).astype(int) - a.min(2).astype(int)
     # 背景是中性灰：飽和低、藍不比紅多（金屬頭偏藍 b>r，明顯分開）
     cand = (sat < 38) & ((b - r) < 24) & (a.max(2) > 28)
+    # 紅色/暗紅面板像素永遠是主體（面板上緣暗紅漸層不可被當背景吃掉）
+    red = (r > g + 30) & (r > b + 20) & (r > 45)
+    cand &= ~red
     # 主體保護區（原始解析度座標）：flood 不得進入，避免吃掉金屬高光
     yy, xx = np.mgrid[0:h, 0:w]
     protect = (((xx - 443) / 232) ** 2 + ((yy - 330) / 232) ** 2 < 1) \
@@ -103,25 +106,27 @@ def main() -> int:
     sat = a2.max(2) - a2.min(2)
     lum = a2.max(2)
     grayish = (sat < 30) & (lum > 16) & (lum < 155)
+    red2 = (a2[..., 0] > a2[..., 1] + 30) & (a2[..., 0] > a2[..., 2] + 20) \
+        & (a2[..., 0] > 45)
     # 只處理不屬於主體輪廓內部的：用 flood 從邊界再吃一次
     bg2 = flood_bg(np.asarray(img))
     yy2, xx2 = np.mgrid[0:H, 0:W]
     sil = (((xx2 - 160) / 80) ** 2 + ((yy2 - 112) / 80) ** 2 < 1) \
-        | ((yy2 > 90) & (yy2 < 150) & (((xx2 > 8) & (xx2 < 106)) | ((xx2 > 214) & (xx2 < 312)))) \
+        | ((yy2 > 80) & (yy2 < 150) & (((xx2 > 8) & (xx2 < 106)) | ((xx2 > 214) & (xx2 < 312)))) \
         | ((yy2 > 166) & (yy2 < 234) & (xx2 > 110) & (xx2 < 210))
-    kill = grayish & ~sil
+    kill = grayish & ~sil & ~red2
     a2[kill] = (a2[kill] * 0.08).astype(int)
     # 頭部下緣兩側的灰藍反光壓暗，避免看起來像灰邊（鏡頭與紅翼不動）
-    side = sil & (yy2 > 138) & (sat < 38) & (lum > 62) \
+    side = sil & ~red2 & (yy2 > 138) & (sat < 38) & (lum > 62) \
         & (((xx2 - LENS_CX) ** 2 + (yy2 - LENS_CY) ** 2) > 52 ** 2)
     a2[side] = (a2[side] * 0.42).astype(int)
     # 最終強制：剪影外一律近黑，杜絕任何灰邊/灰暈殘留
     sil2 = (((xx2 - 160) / 81) ** 2 + ((yy2 - 112) / 81) ** 2 < 1) \
-        | ((yy2 > 92) & (yy2 < 148) & (((xx2 > 10) & (xx2 < 104)) | ((xx2 > 216) & (xx2 < 310)))) \
+        | ((yy2 > 82) & (yy2 < 148) & (((xx2 > 10) & (xx2 < 104)) | ((xx2 > 216) & (xx2 < 310)))) \
         | ((yy2 > 166) & (yy2 < 234) & (xx2 > 112) & (xx2 < 208))
-    a2[~sil2] = (a2[~sil2] * 0.05).astype(int)
+    a2[~sil2 & ~red2] = (a2[~sil2 & ~red2] * 0.05).astype(int)
     # 側翼下緣的灰色金屬面壓暗（紅色面板不動）
-    wing_low = (yy2 > 130) & (yy2 < 150) & ((xx2 < 108) | (xx2 > 212)) & (sat < 60)
+    wing_low = (yy2 > 130) & (yy2 < 150) & ((xx2 < 108) | (xx2 > 212)) & (sat < 60) & ~red2
     a2[wing_low] = (a2[wing_low] * 0.30).astype(int)
     img = Image.fromarray(a2.astype(np.uint8))
 
