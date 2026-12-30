@@ -11,7 +11,7 @@ def rep(old, new, cnt=1):
 
 rep('#include "esp_wn_iface.h"\n#include "esp_wn_models.h"',
     '#include "esp_wn_iface.h"\n#include "esp_wn_models.h"\n#include "esp_mn_iface.h"\n#include "esp_mn_models.h"\n#include "esp_mn_speech_commands.h"')
-rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.2-multinet-debug2"')
+rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.3-multinet-fst"')
 rep('#define WAKE_CAPTURE_DEFAULT_STACK 8192u',
     '/* MultiNet7 detect() is much deeper than WakeNet9s; the official Lua\n'
     ' * passes task_stack=8192, so raise the floor inside the module for the\n'
@@ -31,7 +31,15 @@ rep('static char selected_model[32] = "wn9s_nihaoxiaozhi";\nstatic const char *s
     'static char selected_phrase[64] = WAKE_PHRASE;\n'
     'static int selected_threshold_pct = WAKE_DET_THRESHOLD_PCT;')
 rep('static char selected_index[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/wn9s_nihaoxiaozhi/wn9_index";\nstatic char selected_data[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/wn9s_nihaoxiaozhi/wn9_data";',
-    'static char selected_index[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/mn7_index";\nstatic char selected_data[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/mn7_data";\nstatic char selected_vocab[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/vocab";\nstatic char selected_info[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/_MODEL_INFO_";')
+    'static char selected_index[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/mn7_index";\nstatic char selected_data[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/mn7_data";\nstatic char selected_vocab[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/vocab";\nstatic char selected_info[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/mn7_cn/_MODEL_INFO_";\n'
+    '/* MultiNet7 create() builds its initial FST from <root>/fst/commands_cn.txt\n'
+    ' * (esp-sr model layout: multinet_model/{mn7_cn,fst/commands_cn.txt}) and\n'
+    ' * crashes inside create() when the file is missing (device log 2026-12-30:\n'
+    ' * fopen FAILED .../wake/fst/commands_cn.txt -> cannot build fst ->\n'
+    ' * esp_mn_commands_clear not initialized -> reboot). The deploy package\n'
+    ' * ships wake/fst/commands_cn.txt with the single Asurada phrase, and\n'
+    ' * init preflights it so a missing file fails cleanly instead. */\n'
+    'static char selected_commands[192] = WAKE_STRINGIFY(WAKE_MODEL_PATH) "/fst/commands_cn.txt";')
 rep('    const esp_wn_iface_t *iface;', '    const esp_mn_iface_t *iface;')
 rep('"WakeNet9s nihaoxiaozhi dynamic module"', '"MultiNet7 Hey Asurada dynamic module"')
 
@@ -442,6 +450,12 @@ rep('''    if (!wake_sd_file_exists(inst, WAKE_MODEL_DATA_FILE)) {
         }
         return 0;
     }
+    if (!wake_sd_file_exists(inst, selected_commands)) {
+        if (out_missing) {
+            *out_missing = selected_commands;
+        }
+        return 0;
+    }
     return 1;''')
 
 # deinit: free commands only if alloc succeeded (esp_mn_commands_free on a
@@ -486,16 +500,28 @@ rep('''    inst->iface = esp_wn_handle_from_name(WAKE_MODEL);
         long data_size = wake_sd_file_size(selected_data);
         long vocab_size = wake_sd_file_size(selected_vocab);
         long info_size = wake_sd_file_size(selected_info);
+        long commands_size = wake_sd_file_size(selected_commands);
         size_t psram_free = wake_heap_free(
             inst, MODULE_HEAP_PSRAM | MODULE_HEAP_8BIT);
         snprintf(buf, sizeof(buf),
                  "[wake.so][mn-debug] init begin model=%s root=%s phrase=%s "
-                 "threshold=%d index=%ld data=%ld vocab=%ld info=%ld",
+                 "threshold=%d index=%ld data=%ld vocab=%ld info=%ld "
+                 "commands=%ld",
                  WAKE_MODEL, selected_root, selected_phrase,
                  selected_threshold_pct, index_size, data_size, vocab_size,
-                 info_size);
+                 info_size, commands_size);
         wake_trace(inst, buf);
         wake_trace_heap(inst, "init begin");
+        /* commands_cn.txt is required by create() itself (initial FST);
+         * entering create() without it crashes the device (2026-12-30
+         * device log), so refuse here with a clean error instead. */
+        if (commands_size < 8) {
+            wake_set_error(inst, "wake: missing fst/commands_cn.txt");
+            wake_trace(inst, "[wake.so][mn-debug] init ABORT missing "
+                             "fst/commands_cn.txt (deploy wake/fst/)");
+            wake_deinit_backend(inst);
+            return MODULE_ERR_NOT_FOUND;
+        }
         /* esp-sr index entries are 24 bytes; a truncated/corrupt copy on
          * SD must fail here, not inside the unchecked parsing in create. */
         if (index_size < 24 || (index_size % 24) != 0 ||
@@ -563,10 +589,14 @@ rep('''    inst->iface = esp_wn_handle_from_name(WAKE_MODEL);
         return MODULE_ERR_NO_MEMORY;
     }
     inst->commands_ready = 1;
+    /* esp_mn_commands_alloc() already freed any previous command list
+     * (including the one create() built from fst/commands_cn.txt), so
+     * clear() here is only belt-and-braces on a fresh empty list. Its
+     * failure (list not initialized) is logged, not fatal:
+     * esp_mn_commands_add() below fails cleanly if truly uninitialized. */
     if (esp_mn_commands_clear() != 0) {
-        wake_set_error(inst, "wake: esp_mn_commands_clear failed");
-        wake_deinit_backend(inst);
-        return MODULE_ERR_BAD_STATE;
+        wake_trace(inst, "[wake.so][mn-debug] commands_clear non-fatal "
+                         "(continuing to add)");
     }
     wake_trace(inst, "[wake.so][mn-debug] esp_mn_commands_add");
     if (esp_mn_commands_add(1, selected_phrase) != 0) {
@@ -633,7 +663,8 @@ rep('''        snprintf(selected_model, sizeof(selected_model), "%s", model);
         snprintf(selected_index, sizeof(selected_index), "%s/%s/mn7_index", selected_root, selected_model);
         snprintf(selected_data, sizeof(selected_data), "%s/%s/mn7_data", selected_root, selected_model);
         snprintf(selected_vocab, sizeof(selected_vocab), "%s/%s/vocab", selected_root, selected_model);
-        snprintf(selected_info, sizeof(selected_info), "%s/%s/_MODEL_INFO_", selected_root, selected_model);''')
+        snprintf(selected_info, sizeof(selected_info), "%s/%s/_MODEL_INFO_", selected_root, selected_model);
+        snprintf(selected_commands, sizeof(selected_commands), "%s/fst/commands_cn.txt", selected_root);''')
 
 s = s.replace('"synthetic PCM was fed to real WakeNet; it should normally not wake"',
               '"synthetic PCM was fed to real MultiNet; it should normally not wake"')
@@ -668,7 +699,7 @@ rep('    if (stack_bytes < (int)WAKE_CAPTURE_DEFAULT_STACK) stack_bytes = (int)W
 rep('        host->serial.println("[wake.so] capture task start");',
     '        host->serial.println("[wake.so][mn-debug] capture task start");')
 s = s.replace('[wake.so] create MultiNet7 mn7_cn Hey Asurada sdcard',
-              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.2-multinet-debug2')
+              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.3-multinet-fst')
 
 # timeout clean + extra shims
 s = s.replace("state = inst->iface->detect(inst->model_data, inst->chunk_scratch);",

@@ -84,8 +84,13 @@ echo "Official reference: upstream/xiaozhi/package/wake.so"
 ls -la upstream/xiaozhi/package/wake.so
 if [ "$MODE" = "multinet" ]; then
   SR="$WAKE/managed_components/espressif__esp-sr/model/multinet_model/mn7_cn"
-  mkdir -p deploy-multinet/wake/mn7_cn
+  mkdir -p deploy-multinet/wake/mn7_cn deploy-multinet/wake/fst
   cp "$BUILD/wake.so" deploy-multinet/wake.so
   cp "$SR/_MODEL_INFO_" "$SR/mn7_index" "$SR/mn7_data" "$SR/vocab" deploy-multinet/wake/mn7_cn/
+  # MultiNet7 create() builds its initial FST from <root>/fst/commands_cn.txt
+  # (esp-sr layout multinet_model/{mn7_cn,fst/}) and crashes without it.
+  # Format: "<id>,<pinyin phrase>" per line. Keep in sync with WAKE_PHRASE
+  # in scripts/multinet_patch.py; runtime alloc/add/update re-asserts it.
+  printf '1,hei a si la\n' > deploy-multinet/wake/fst/commands_cn.txt
   echo "Deploy package: $PWD/deploy-multinet (see docs/wakeword-multinet.md)"
 fi

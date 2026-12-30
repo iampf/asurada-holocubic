@@ -48,7 +48,13 @@ deploy-multinet/
   wake/mn7_cn/mn7_index
   wake/mn7_cn/mn7_data
   wake/mn7_cn/vocab
+  wake/fst/commands_cn.txt -> /sd/apps/xiaozhi/wake/fst/
 ```
+
+`wake/fst/commands_cn.txt` 必放（見下方 C 包 log 根因）：MultiNet7
+`create()` 讀它建初始 FST，內容一行 `1,hei a si la`
+（格式 `<id>,<拼音命令>`，esp-sr `model/multinet_model/fst/` 佈局），
+由 `scripts/build-wake.sh` 產生，須與 patch 的 WAKE_PHRASE 同步。
 
 步驟：
 
@@ -197,3 +203,43 @@ SHA256 `8a2b047a29ade1d97dc4dde30a0066c30d1eea6a766f7826e1a81fffb77aac9f`，
 16kHz mono PCM（AFE 是降噪/回音消除前端，非必要條件），
 崩潰發生在進 App 階段、尚未到 detect，AFE 不是主因；
 待 C 包 log 確認崩潰點後再決定 mn6/mn5 或 AFE 路線。
+
+### C 包真機 log 根因與 D 包修復 (2026-12-30 21:01)
+
+C 包 SD log 定位崩潰點：模型四檔 fopen ok、PSRAM free 5.5 MB 充足
+（排除先前根因排序 1/2 的短讀與 OOM），`iface create begin` 後
+`fopen FAILED: /sd/apps/xiaozhi/wake/fst/commands_cn.txt` →
+`cannot build fst` → `esp_mn_commands_clear: not initialized` → 崩潰。
+即 MultiNet7 `create()`（libmultinet 內部 set_speech_commands）會讀
+`<model_root>/fst/commands_cn.txt` 建初始 FST——這是 esp-sr 模型佈局
+`model/multinet_model/{mn7_cn,fst/commands_cn.txt}` 的一部分，之前
+部署包只放了 mn7_cn 四檔、漏了 fst 目錄；缺檔時 create() 不回錯誤
+而是直接崩。官方初始化順序對照 esp-sr 原始碼確認：
+`esp_mn_handle_from_name` → `create`（內部讀 commands_cn.txt 建 FST
+並 alloc 命令清單）→ `esp_mn_commands_alloc`（會先 free 既有清單）→
+`add(1, phrase)` → `update`（NULL 為成功）→ `set_det_threshold`；
+MN7 中文不走 sdkconfig 命令表（`esp_mn_commands_update_from_sdkconfig`
+對 MN7 直接 return NULL），執行期 add 是正確做法，順序本身無誤。
+
+D 包修復（0.5.3-multinet-fst，`scripts/multinet_patch.py` +
+`scripts/build-wake.sh`）：
+
+- 部署包補 `wake/fst/commands_cn.txt`，內容 `1,hei a si la`
+  （build 腳本自動產生，須與 WAKE_PHRASE 同步）；
+  放 `/sd/apps/xiaozhi/wake/fst/`。
+- 模組自包含防護：`selected_commands` 路徑隨 model_root 同步；
+  必需檔案檢查與 init preflight 都含 commands_cn.txt（<8 bytes
+  視為缺檔），缺檔在進 `create()` 前回 `MODULE_ERR_NOT_FOUND`
+  並寫 log `init ABORT missing fst/commands_cn.txt`，不再崩潰；
+  init log 新增 `commands=<size>`。
+- `esp_mn_commands_clear()` 失敗改非致命（alloc 已 free 舊清單，
+  clear 只是保險；真未初始化時 add 會乾淨失敗）。
+- SD log（mn-debug.log）保留。
+- 產物 wake.so 253,472 bytes，SHA256
+  `7821d76d221c4f3ee5fc408d404476a6e79a83486696c4eb0d85960a9ca7d2ea`，
+  四 ABI export 不變、無未定義符號。
+- D 包 `wakeword/test-d-multinet.zip`（2,275,515 bytes，含
+  wake.so + wake/fst/commands_cn.txt + wake/mn7_cn 四檔 + README）。
+  待真機驗證：預期 log 出現 fopen ok commands_cn.txt →
+  iface create done → commands alloc/add/update → phrase ready →
+  first detect；之後才是喚醒率/誤喚醒調門檻。
