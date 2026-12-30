@@ -46,6 +46,7 @@ class DeviceSession:
         self._process_task: asyncio.Task | None = None
         self._pending_approval: asyncio.Future[bool] | None = None
         self._ack_task: asyncio.Task | None = None
+        self._listen_started = 0.0
         self._send_lock = asyncio.Lock()
         self.closed = False
 
@@ -105,6 +106,7 @@ class DeviceSession:
         # Shorter grace after ack: user is cued and about to speak.
         self._listen_frames = int(1.5 * 1000 / FRAME_MS)
         self.listening = True
+        self._listen_started = time.monotonic()
         await self._send_json({"type": "listen", "state": "start",
                                "mode": "auto", "session_id": self.session_id})
         log.info("listen reopened (awaiting speech)")
@@ -137,6 +139,7 @@ class DeviceSession:
                 log.info("listen start deferred until wake ack finishes")
                 return
             self.listening = True
+            self._listen_started = time.monotonic()
             self._pcm = bytearray()
             self._heard_speech = False
             self._silence_s = 0.0
@@ -180,6 +183,15 @@ class DeviceSession:
                 self.listening = False
                 self._finish_utterance()
                 return
+        # No speech within the follow-up window -> back to standby.
+        if not self._heard_speech and self._listen_started and \
+                time.monotonic() - self._listen_started >= 10:
+            log.info("no speech for 10s; returning to standby")
+            self.listening = False
+            self._pcm = bytearray()
+            await self._send_json({"type": "listen", "state": "stop",
+                                   "session_id": self.session_id})
+            return
         if pcm_duration_s(bytes(self._pcm)) >= self.cfg.max_listen_s:
             log.info("max listen duration reached; stopping")
             self.listening = False
