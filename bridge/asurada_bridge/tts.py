@@ -82,7 +82,7 @@ class PiperTTS:
             if not os.path.exists(dest):
                 log.info("downloading piper voice %s", dest)
                 urllib.request.urlretrieve(self.BASE + self.VOICE + suffix, dest)
-        self._voice = PiperVoice.load(model)
+        self._voice = PiperVoice.load(model, download_dir=cache)
         return self._voice
 
     def _synth_sync(self, text: str) -> tuple[bytes, int]:
