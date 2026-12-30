@@ -11,7 +11,7 @@ def rep(old, new, cnt=1):
 
 rep('#include "esp_wn_iface.h"\n#include "esp_wn_models.h"',
     '#include "esp_wn_iface.h"\n#include "esp_wn_models.h"\n#include "esp_mn_iface.h"\n#include "esp_mn_models.h"\n#include "esp_mn_speech_commands.h"')
-rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.3-multinet-fst"')
+rep('#define WAKE_VERSION "0.4.0"', '#define WAKE_VERSION "0.5.4-multinet-threshold"')
 rep('#define WAKE_CAPTURE_DEFAULT_STACK 8192u',
     '/* MultiNet7 detect() is much deeper than WakeNet9s; the official Lua\n'
     ' * passes task_stack=8192, so raise the floor inside the module for the\n'
@@ -568,7 +568,7 @@ rep('''    inst->iface = esp_wn_handle_from_name(WAKE_MODEL);
     inst->channel_count = 1;
     inst->word_count = 1;
     {
-        char buf[160];
+        char buf[256];
         snprintf(buf, sizeof(buf),
                  "[wake.so][mn-debug] geometry rate=%d chunk_samples=%d",
                  (int)inst->sample_rate, (int)inst->chunk_samples);
@@ -618,12 +618,20 @@ rep('''    inst->iface = esp_wn_handle_from_name(WAKE_MODEL);
     wake_trace_heap(inst, "commands update done");
     if (selected_threshold_pct < 1) selected_threshold_pct = 1;
     if (selected_threshold_pct > 99) selected_threshold_pct = 99;
-    if (inst->iface->set_det_threshold(
+    {
+        /* MN7 set_det_threshold returns (int)logf(threshold), NOT an
+         * esp_err_t: threshold 0.20 returns -1 (verified by disassembling
+         * libmultinet.a model_set_det_threshold, 2026-12-30). Treating
+         * nonzero as failure deinit'ed a healthy model and Lua showed
+         * "audio: wake:set_det_thr...". Log the value, never fail on it. */
+        int thr_ret = inst->iface->set_det_threshold(
             inst->model_data,
-            (float)selected_threshold_pct / 100.0f) != 0) {
-        wake_set_error(inst, "wake: set_det_threshold failed");
-        wake_deinit_backend(inst);
-        return MODULE_ERR_BAD_STATE;
+            (float)selected_threshold_pct / 100.0f);
+        char buf[128];
+        snprintf(buf, sizeof(buf),
+                 "[wake.so][mn-debug] set_det_threshold ret=%d (ignored)",
+                 thr_ret);
+        wake_trace(inst, buf);
     }
     wake_trace(inst, "[wake.so][mn-debug] MultiNet phrase ready");
     wake_trace(inst, "[wake.so] MultiNet phrase ready");''')
@@ -671,6 +679,49 @@ s = s.replace('"synthetic PCM was fed to real WakeNet; it should normally not wa
 s = s.replace('"wake: synthetic fallback, not real WakeNet"', '"wake: synthetic fallback, not real MultiNet"')
 s = s.replace('[wake.so] create WakeNet9s wn9s_nihaoxiaozhi sdcard',
               '[wake.so] create MultiNet7 mn7_cn Hey Asurada sdcard')
+# l_start / l_capture_start entry+return logs (Lua contract tracing)
+rep('''    err = wake_init_backend(inst);
+    if (err != MODULE_OK) {
+        return push_error(L, host, inst->last_error);
+    }
+    host->lua.pushboolean(L, 1);
+    return 1;
+}
+
+/**
+ * @brief Lua: wake.stop() -> true.''',
+    '''    wake_trace(inst, "[wake.so][mn-debug] l_start init begin");
+    err = wake_init_backend(inst);
+    {
+        char buf[256];
+        snprintf(buf, sizeof(buf),
+                 "[wake.so][mn-debug] l_start init ret=%d err=%s",
+                 err, err == MODULE_OK ? "" : inst->last_error);
+        wake_trace(inst, buf);
+    }
+    if (err != MODULE_OK) {
+        return push_error(L, host, inst->last_error);
+    }
+    wake_trace(inst, "[wake.so][mn-debug] l_start return true");
+    host->lua.pushboolean(L, 1);
+    return 1;
+}
+
+/**
+ * @brief Lua: wake.stop() -> true.''')
+rep('''    if (inst->capture_running) {
+        host->lua.pushboolean(L, 1);
+        return 1;
+    }
+    err = wake_init_backend(inst);''',
+    '''    wake_trace(inst, "[wake.so][mn-debug] l_capture_start entry");
+    if (inst->capture_running) {
+        wake_trace(inst, "[wake.so][mn-debug] l_capture_start already running");
+        host->lua.pushboolean(L, 1);
+        return 1;
+    }
+    err = wake_init_backend(inst);''')
+
 # status fields: add phrase/threshold after word field in push_status_table
 rep('    set_string_field(L, host, "word", WAKE_WORD);\n    set_string_field(L, host, "model_path", WAKE_MODEL_PATH_STRING);',
     '    set_string_field(L, host, "word", WAKE_WORD);\n    set_string_field(L, host, "phrase", selected_phrase);\n    set_integer_field(L, host, "threshold", selected_threshold_pct);\n    set_string_field(L, host, "model_path", WAKE_MODEL_PATH_STRING);')
@@ -699,7 +750,7 @@ rep('    if (stack_bytes < (int)WAKE_CAPTURE_DEFAULT_STACK) stack_bytes = (int)W
 rep('        host->serial.println("[wake.so] capture task start");',
     '        host->serial.println("[wake.so][mn-debug] capture task start");')
 s = s.replace('[wake.so] create MultiNet7 mn7_cn Hey Asurada sdcard',
-              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.3-multinet-fst')
+              '[wake.so][mn-debug] module create MultiNet7 mn7_cn Hey Asurada sdcard version=' + '0.5.4-multinet-threshold')
 
 # timeout clean + extra shims
 s = s.replace("state = inst->iface->detect(inst->model_data, inst->chunk_scratch);",

@@ -243,3 +243,30 @@ D 包修復（0.5.3-multinet-fst，`scripts/multinet_patch.py` +
   待真機驗證：預期 log 出現 fopen ok commands_cn.txt →
   iface create done → commands alloc/add/update → phrase ready →
   first detect；之後才是喚醒率/誤喚醒調門檻。
+
+### D 包真機結果與 E 包修復 (2026-12-30 21:18)
+
+D 包進展：模型+FST 載入成功、`iface create done`（PSRAM 剩
+2.54 MB）、geometry 16000/512、commands alloc/add/update done、
+`set det threshold to 0.200000`，然後立刻 deinit，畫面卡
+`audio:wake:set_det_thr...`。該文字是官方 audio.lua `fail()` 顯示的
+`audio: ` + 模組錯誤字串，即我們的 `wake: set_det_threshold failed`
+（截斷顯示）；`fail()` 後 `last_error` 鎖定、stop_i2s，所以畫面卡住
+不再重試。deinit 是模組自己在 init 錯誤路徑呼叫的，不是 Lua stop。
+
+根因（反組譯 libmultinet.a `model_set_det_threshold` 證實）：MN7 的
+`set_det_threshold` 回傳 `(int)logf(threshold)`，不是 esp_err_t；
+threshold 0.20 → logf = -1.609 → 回傳 -1。我們把 nonzero 當失敗，
+把健康的模型 deinit 掉。header 未記載回傳語意，官方範例也不檢查。
+
+E 包修復（0.5.4-multinet-threshold）：忽略 set_det_threshold 回傳值
+（log 記錄 `ret=-1 (ignored)`）；新增 l_start init begin/ret/return
+true、l_capture_start entry/already running 的 SD log，追 Lua 契約
+（官方 audio.lua：start 回 true 才 wake_ready，之後 capture_start
+回 true 才進 wake mode 輪詢 capture_read）。
+產物 wake.so 253,940 bytes，SHA256
+`bdbef9e0a8570031219d843efd15254cb87529ae318a08d2071a24f150b2cd50`，
+四 ABI export 不變、無未定義符號。
+E 包 `wakeword/test-e-multinet.zip`。待真機驗證：預期 log 走到
+phrase ready → l_start return true → capture task start →
+first detect，之後喊「Hey 阿斯拉」測喚醒率/誤喚醒。
