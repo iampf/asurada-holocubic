@@ -170,10 +170,10 @@ class DeviceSession:
         self._peak_rms = max(self._peak_rms, rms)
         # Grace period: the wake-word tail / room noise right after wake
         # must not arm the silence stop before the user starts speaking.
-        in_grace = self._listen_frames * FRAME_MS / 1000 < 2.5
+        in_grace = self._listen_frames * FRAME_MS / 1000 < 0.8
         if rms >= self.cfg.silence_rms_threshold and not in_grace:
             self._speech_frames += 1
-            if self._speech_frames * FRAME_MS / 1000 >= 0.3:
+            if self._speech_frames * FRAME_MS / 1000 >= 0.18:
                 self._heard_speech = True
             self._silence_s = 0.0
         elif self._heard_speech:
@@ -186,7 +186,7 @@ class DeviceSession:
         # No speech within the follow-up window -> back to standby.
         if not self._heard_speech and self._listen_started and \
                 time.monotonic() - self._listen_started >= 10:
-            log.info("no speech for 10s; returning to standby")
+            log.info("no speech for 10s (frames=%d peak_rms=%.0f); returning to standby", self._listen_frames, self._peak_rms)
             self.listening = False
             self._pcm = bytearray()
             await self._send_json({"type": "listen", "state": "stop",

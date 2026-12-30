@@ -37,7 +37,7 @@ class Config:
     persona_path: str = ""          # default: ../hermes/persona.md relative to bridge/
     approval_timeout_s: float = 10.0
     silence_stop_s: float = 1.2     # auto end-of-utterance after this much silence
-    silence_rms_threshold: int = 300
+    silence_rms_threshold: int = 180
     max_listen_s: float = 60.0
     timezone: str = "Asia/Taipei"
     quiet_start_hour: int = 23
