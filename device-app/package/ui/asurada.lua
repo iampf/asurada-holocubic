@@ -305,23 +305,15 @@ function M.new(cfg)
       disc(CX, CY, 52, 0x041008, 255)
     end
 
-    -- Red wing breathing: translucent red wash over the panels when
-    -- bright, translucent black when dim/error-off.
-    local wash = math.floor((red_b - 0.55) * 110)
-    if wash > 4 then
-      rect(20, 83, 72, 46, RED, 6, math.min(70, wash))
-      rect(W - 92, 83, 72, 46, RED, 6, math.min(70, wash))
-    elseif wash < -4 then
-      rect(14, 96, 88, 50, 0x000000, 6, math.min(120, -wash))
-      rect(W - 102, 96, 88, 50, 0x000000, 6, math.min(120, -wash))
-    end
+    -- Red panels are pre-lit in the base image; no wash overlay
+    -- (the translucent rect rendered as a black bar on device).
 
     -- Four orbiting green lights inside the lens
     for i = 1, 4 do
       local a = self.angle + (i - 1) * (math.pi / 2) + math.pi / 4
       local x = CX + math.cos(a) * orbit
       local y = CY + math.sin(a) * orbit
-      light(x, y, 11, GREEN, green_b)
+      light(x, y, 13, GREEN, green_b)
     end
 
     -- Subtitle
