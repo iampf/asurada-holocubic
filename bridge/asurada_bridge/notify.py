@@ -92,6 +92,24 @@ def make_notify_handler(cfg: Config, service: NotifyService):
             method, path, headers, body = await _read_http_request(reader)
             if method == "GET" and path == "/health":
                 status, payload = 200, {"status": "ok"}
+            elif path.rstrip("/").endswith("/ota") or path == "/ota/":
+                # Xiaozhi OTA/activation check: answer locally so the device
+                # never needs cloud pairing. No "activation" field = paired.
+                host = headers.get("host", "").split(":")[0] or "127.0.0.1"
+                now = datetime.now(ZoneInfo(cfg.timezone))
+                status, payload = 200, {
+                    "server_time": {
+                        "timestamp": int(now.timestamp() * 1000),
+                        "timezone_offset": int(now.utcoffset().total_seconds() // 60),
+                    },
+                    "firmware": {"version": "1.0.0", "url": ""},
+                    "websocket": {
+                        "url": f"ws://{host}:{cfg.ws_port}",
+                        "token": cfg.device_token,
+                    },
+                }
+                log.info("ota check from %s -> ws://%s:%s",
+                         headers.get("device-id", "?"), host, cfg.ws_port)
             elif method == "POST" and path == "/notify":
                 if cfg.notify_token and headers.get("x-notify-token") != cfg.notify_token:
                     status, payload = 401, {"error": "bad token"}

@@ -28,7 +28,8 @@ API_SERVER_HOST=0.0.0.0
 3. 官方小智若卡在雲端配對身份（連大陸 tenclass 伺服器激活），不用理它：
    開 `http://<裝置IP>/xiaozhi-service/` 設定頁把伺服器改成橋接位址；
    設定頁被擋住就用 DevTools 編輯 `/sd/data/xiaozhi/config.json`，
-   `websocket.url` 填 `ws://<NAS-IP>:8765`、`ota.enabled` 改 `false`，重開 Service。
+   WebSocket URL 填 `ws://<NAS-IP>:8765`、OTA URL 改 `http://<NAS-IP>:8766/xiaozhi/ota/`
+   （橋接會回覆 OTA 檢查且不要求配對），存檔後重開 Service。
 4. 阿斯拉 App 就緒後：瀏覽器開 `http://<裝置IP>/devtools/`，
    把 App 檔案上傳到 `/sd/apps/asurada/`，或跑：
    `python3 scripts/deploy-device.py <裝置IP> device-app/package`
