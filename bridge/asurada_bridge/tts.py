@@ -58,7 +58,72 @@ class EdgeTTS:
         return out
 
 
+class PiperTTS:
+    """Local Piper TTS (zh_CN huayan). Voice auto-downloads to /cache."""
+
+    VOICE = "zh_CN-huayan-medium"
+    BASE = ("https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+            "zh/zh_CN/huayan/medium/")
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self._voice = None
+
+    def _load(self):
+        if self._voice is not None:
+            return self._voice
+        import os, urllib.request
+        from piper import PiperVoice
+        cache = os.environ.get("PIPER_CACHE", "/cache/piper")
+        os.makedirs(cache, exist_ok=True)
+        model = os.path.join(cache, self.VOICE + ".onnx")
+        for suffix in (".onnx", ".onnx.json"):
+            dest = os.path.join(cache, self.VOICE + suffix)
+            if not os.path.exists(dest):
+                log.info("downloading piper voice %s", dest)
+                urllib.request.urlretrieve(self.BASE + self.VOICE + suffix, dest)
+        self._voice = PiperVoice.load(model)
+        return self._voice
+
+    def _synth_sync(self, text: str) -> tuple[bytes, int]:
+        voice = self._load()
+        chunks = list(voice.synthesize(text))
+        pcm = b"".join(c.audio_int16_bytes for c in chunks)
+        rate = chunks[0].sample_rate if chunks else 22050
+        return pcm, rate
+
+    async def synthesize(self, text: str) -> bytes:
+        pcm, rate = await asyncio.to_thread(self._synth_sync, text)
+        if rate == SAMPLE_RATE:
+            return pcm
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-f", "s16le", "-ar", str(rate), "-ac", "1",
+            "-i", "pipe:0", "-ac", "1", "-ar", str(SAMPLE_RATE),
+            "-f", "s16le", "pipe:1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE)
+        out, err = await proc.communicate(pcm)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg resample failed: {err.decode(errors='replace')[:200]}")
+        return out
+
+
+class ChainTTS:
+    """Piper local first (fast, no cloud), Edge as fallback with timeout."""
+
+    def __init__(self, cfg: Config) -> None:
+        self.piper = PiperTTS(cfg)
+        self.edge = EdgeTTS(cfg)
+
+    async def synthesize(self, text: str) -> bytes:
+        try:
+            return await asyncio.wait_for(self.piper.synthesize(text), timeout=30)
+        except Exception as exc:
+            log.warning("piper tts failed (%s); falling back to edge", exc)
+        return await asyncio.wait_for(self.edge.synthesize(text), timeout=10)
+
+
 def make_tts(cfg: Config):
     if cfg.tts_backend == "mock":
         return MockTTS()
-    return EdgeTTS(cfg)
+    return ChainTTS(cfg)
