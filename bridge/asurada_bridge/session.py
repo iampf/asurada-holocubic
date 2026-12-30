@@ -1,0 +1,231 @@
+"""One HoloCubic device connection speaking the XiaoZhi WebSocket protocol.
+
+Protocol subset implemented (server side):
+  device -> {"type":"hello", ...}                 server -> hello + audio_params
+  device -> {"type":"listen","state":"start"}     then binary Opus frames
+  device -> {"type":"listen","state":"stop"}      (or server-side silence stop)
+  server -> {"type":"stt","text": ...}
+  server -> {"type":"tts","state":"start"} / sentence_start / binary Opus / tts stop
+  device -> {"type":"abort"}                      cancel current speech/processing
+
+Audio is never written to disk; only recognised text is logged.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+
+from .audio import FRAME_MS, OpusCodec, pcm_duration_s, pcm_rms
+from .config import Config
+from .persona import daily_session_id, parse_approval, split_summary_full
+from .telegram import send_telegram
+
+log = logging.getLogger(__name__)
+
+
+class DeviceSession:
+    def __init__(self, ws, cfg: Config, stt, tts, hermes, persona: str) -> None:
+        self.ws = ws
+        self.cfg = cfg
+        self.stt = stt
+        self.tts = tts
+        self.hermes = hermes
+        self.persona = persona
+        self.codec = OpusCodec()
+        self.session_id = uuid.uuid4().hex
+        self.listening = False
+        self._pcm = bytearray()
+        self._heard_speech = False
+        self._silence_s = 0.0
+        self._process_task: asyncio.Task | None = None
+        self._pending_approval: asyncio.Future[bool] | None = None
+        self._send_lock = asyncio.Lock()
+        self.closed = False
+
+    # -- sending ----------------------------------------------------------
+    async def _send_json(self, obj: dict) -> None:
+        async with self._send_lock:
+            await self.ws.send(json.dumps(obj, ensure_ascii=False))
+
+    async def _send_bytes(self, data: bytes) -> None:
+        async with self._send_lock:
+            await self.ws.send(data)
+
+    async def speak(self, text: str) -> None:
+        """Synthesise and stream one utterance to the device."""
+        text = (text or "").strip()
+        if not text:
+            return
+        log.info("speaking: %s", text)
+        pcm = await self.tts.synthesize(text)
+        await self._send_json({"type": "tts", "state": "start",
+                               "session_id": self.session_id})
+        await self._send_json({"type": "tts", "state": "sentence_start",
+                               "text": text, "session_id": self.session_id})
+        for frame in self.codec.encode_pcm(pcm):
+            await self._send_bytes(frame)
+            # Pace roughly in real time so the device jitter buffer stays sane.
+            await asyncio.sleep(FRAME_MS / 1000 * 0.9)
+        await self._send_json({"type": "tts", "state": "stop",
+                               "session_id": self.session_id})
+
+    # -- receiving --------------------------------------------------------
+    async def handle_message(self, message) -> None:
+        if isinstance(message, (bytes, bytearray)):
+            await self._on_audio_frame(bytes(message))
+            return
+        try:
+            obj = json.loads(message)
+        except (json.JSONDecodeError, TypeError):
+            log.warning("non-JSON text frame ignored: %r", str(message)[:120])
+            return
+        mtype = obj.get("type")
+        if mtype == "hello":
+            await self._on_hello(obj)
+        elif mtype == "listen":
+            await self._on_listen(obj)
+        elif mtype == "abort":
+            log.info("device abort")
+            if self._process_task and not self._process_task.done():
+                self._process_task.cancel()
+        else:
+            log.info("unhandled device message type=%s", mtype)
+
+    async def _on_hello(self, obj: dict) -> None:
+        log.info("hello from device: %s", {k: obj.get(k) for k in ("version", "transport")})
+        await self._send_json({
+            "type": "hello",
+            "transport": "websocket",
+            "session_id": self.session_id,
+            "audio_params": {
+                "format": "opus",
+                "sample_rate": 16000,
+                "channels": 1,
+                "frame_duration": FRAME_MS,
+            },
+        })
+
+    async def _on_listen(self, obj: dict) -> None:
+        state = obj.get("state")
+        if state == "start":
+            self.listening = True
+            self._pcm = bytearray()
+            self._heard_speech = False
+            self._silence_s = 0.0
+            log.info("listen start (mode=%s)", obj.get("mode"))
+        elif state == "stop":
+            if self.listening:
+                self.listening = False
+                self._finish_utterance()
+        elif state == "detect":
+            # Wake-word detection notice from device; nothing to do but log.
+            log.info("wake word detected: %s", obj.get("text"))
+        else:
+            log.info("listen state=%s", state)
+
+    async def _on_audio_frame(self, frame: bytes) -> None:
+        if not self.listening:
+            return
+        pcm = self.codec.decode_frame(frame)
+        self._pcm.extend(pcm)
+        rms = pcm_rms(pcm)
+        if rms >= self.cfg.silence_rms_threshold:
+            self._heard_speech = True
+            self._silence_s = 0.0
+        elif self._heard_speech:
+            self._silence_s += FRAME_MS / 1000
+            if self._silence_s >= self.cfg.silence_stop_s:
+                log.info("silence stop after %.1fs", self._silence_s)
+                self.listening = False
+                self._finish_utterance()
+                return
+        if pcm_duration_s(bytes(self._pcm)) >= self.cfg.max_listen_s:
+            log.info("max listen duration reached; stopping")
+            self.listening = False
+            self._finish_utterance()
+
+    def _finish_utterance(self) -> None:
+        pcm = bytes(self._pcm)
+        self._pcm = bytearray()
+        if len(pcm) < 1600:  # < 50 ms, ignore clicks
+            log.info("utterance too short (%d bytes); ignored", len(pcm))
+            return
+        if self._process_task and not self._process_task.done() \
+                and self._pending_approval is None:
+            log.info("previous utterance still processing; queueing is not supported, "
+                     "replacing task")
+            self._process_task.cancel()
+        task = asyncio.create_task(self._process_utterance(pcm))
+        # Approval replies run as their own task so they don't cancel the
+        # Hermes task that is waiting for the answer.
+        if self._pending_approval is None:
+            self._process_task = task
+
+    # -- pipeline ---------------------------------------------------------
+    async def _process_utterance(self, pcm: bytes) -> None:
+        try:
+            text = (await self.stt.transcribe(pcm)).strip()
+        except Exception as exc:
+            log.exception("STT failed: %s", exc)
+            await self.speak("抱歉，我沒聽清楚，再說一次好嗎？")
+            return
+        log.info("STT: %s", text)
+        if not text:
+            return
+        await self._send_json({"type": "stt", "text": text,
+                               "session_id": self.session_id})
+
+        # If Hermes is waiting for a spoken approval, this utterance is it.
+        if self._pending_approval is not None and not self._pending_approval.done():
+            decision = parse_approval(text)
+            log.info("approval reply %r -> %s", text, decision)
+            self._pending_approval.set_result(bool(decision))
+            return
+
+        try:
+            reply = await self.hermes.ask(
+                text,
+                instructions=self.persona,
+                session_id=daily_session_id(tz=self.cfg.timezone),
+                approval_callback=self._ask_approval,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("Hermes call failed: %s", exc)
+            await self.speak("後端連不上，稍後再試。")
+            return
+
+        spoken, full = split_summary_full(reply)
+        log.info("reply spoken=%r full=%s", spoken, "yes" if full else "no")
+        if full:
+            await send_telegram(self.cfg, full)
+            spoken = spoken + "，全文已傳到 Telegram。"
+        await self.speak(spoken)
+
+    async def _ask_approval(self, description: str) -> bool:
+        """Ask by voice and wait for the next utterance. Timeout = deny."""
+        await self.speak(f"要執行「{description}」，允許嗎？")
+        loop = asyncio.get_running_loop()
+        self._pending_approval = loop.create_future()
+        try:
+            return await asyncio.wait_for(self._pending_approval,
+                                          timeout=self.cfg.approval_timeout_s)
+        except asyncio.TimeoutError:
+            log.info("approval timed out after %.0fs; denying",
+                     self.cfg.approval_timeout_s)
+            return False
+        finally:
+            self._pending_approval = None
+
+    async def run(self) -> None:
+        try:
+            async for message in self.ws:
+                await self.handle_message(message)
+        finally:
+            self.closed = True
+            if self._process_task and not self._process_task.done():
+                self._process_task.cancel()
+            log.info("device session closed")

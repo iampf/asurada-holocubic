@@ -1,0 +1,268 @@
+"""Unit tests: protocol flow, approval, session id, quiet hours, splitting.
+
+Run: python -m pytest tests/ -q   (or python -m unittest discover tests)
+Uses mock STT/TTS/Hermes; no network, no model downloads.
+"""
+import asyncio
+import json
+import struct
+import sys
+import unittest
+from datetime import datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import httpx
+
+from asurada_bridge.audio import OpusCodec
+from asurada_bridge.config import Config
+from asurada_bridge.hermes_client import HermesClient
+from asurada_bridge.notify import NotifyService, in_quiet_hours
+from asurada_bridge.persona import (daily_session_id, parse_approval,
+                                    split_summary_full)
+from asurada_bridge.session import DeviceSession
+from asurada_bridge.stt import MockSTT
+from asurada_bridge.tts import MockTTS
+
+
+class FakeWS:
+    def __init__(self):
+        self.sent = []          # list of str | bytes
+
+    async def send(self, data):
+        self.sent.append(data)
+
+    def json_messages(self):
+        return [json.loads(m) for m in self.sent if isinstance(m, str)]
+
+    def binary_frames(self):
+        return [m for m in self.sent if isinstance(m, bytes)]
+
+
+class FakeHermes:
+    def __init__(self, reply="收到，路況正常。", ask_approval=False):
+        self.reply = reply
+        self.ask_approval = ask_approval
+        self.calls = []
+        self.approval_result = None
+
+    async def ask(self, text, instructions, session_id, approval_callback=None):
+        self.calls.append({"text": text, "instructions": instructions,
+                           "session_id": session_id})
+        if self.ask_approval:
+            self.approval_result = await approval_callback("刪除測試檔案")
+            return "已執行。" if self.approval_result else "已取消。"
+        return self.reply
+
+
+def tone_pcm(seconds=0.5, amp=8000):
+    import math
+    n = int(16000 * seconds)
+    return b"".join(struct.pack("<h", int(amp * math.sin(2 * math.pi * 440 * i / 16000)))
+                    for i in range(n))
+
+
+def make_session(stt_texts, hermes, cfg=None):
+    cfg = cfg or Config()
+    ws = FakeWS()
+    session = DeviceSession(ws, cfg, MockSTT(stt_texts), MockTTS(), hermes,
+                            persona="PERSONA")
+    return ws, session
+
+
+async def say(session, pcm=None):
+    """Simulate one utterance: listen start, audio frames, listen stop."""
+    codec = OpusCodec()
+    await session.handle_message(json.dumps(
+        {"type": "listen", "state": "start", "mode": "auto"}))
+    for frame in codec.encode_pcm(pcm or tone_pcm()):
+        await session.handle_message(frame)
+    await session.handle_message(json.dumps({"type": "listen", "state": "stop"}))
+
+
+class TestHelloAndFlow(unittest.IsolatedAsyncioTestCase):
+    async def test_hello_handshake(self):
+        ws, session = make_session([], FakeHermes())
+        await session.handle_message(json.dumps(
+            {"type": "hello", "version": 1, "transport": "websocket",
+             "audio_params": {"format": "opus", "sample_rate": 16000,
+                              "channels": 1, "frame_duration": 60}}))
+        msgs = ws.json_messages()
+        self.assertEqual(msgs[0]["type"], "hello")
+        self.assertEqual(msgs[0]["audio_params"],
+                         {"format": "opus", "sample_rate": 16000,
+                          "channels": 1, "frame_duration": 60})
+
+    async def test_full_mock_flow(self):
+        hermes = FakeHermes(reply="收到，前方暢通。")
+        ws, session = make_session(["阿斯拉，路況如何"], hermes)
+        await say(session)
+        await session._process_task
+        msgs = ws.json_messages()
+        types = [(m["type"], m.get("state")) for m in msgs]
+        self.assertIn(("stt", None), types)
+        self.assertIn(("tts", "start"), types)
+        self.assertIn(("tts", "stop"), types)
+        stt_msg = next(m for m in msgs if m["type"] == "stt")
+        self.assertEqual(stt_msg["text"], "阿斯拉，路況如何")
+        self.assertGreater(len(ws.binary_frames()), 0)
+        self.assertEqual(hermes.calls[0]["instructions"], "PERSONA")
+        self.assertTrue(hermes.calls[0]["session_id"].startswith("asurada-"))
+
+    async def test_summary_spoken_full_to_telegram(self):
+        hermes = FakeHermes(reply="摘要：查好了，三個重點。\n全文：第一點……第二點……")
+        ws, session = make_session(["查資料"], hermes)
+        sent = {}
+
+        async def fake_send(cfg, text, transport=None):
+            sent["text"] = text
+            return True
+
+        import asurada_bridge.session as session_mod
+        orig = session_mod.send_telegram
+        session_mod.send_telegram = fake_send
+        try:
+            await say(session)
+            await session._process_task
+        finally:
+            session_mod.send_telegram = orig
+        self.assertEqual(sent["text"], "第一點……第二點……")
+        sentence = next(m for m in ws.json_messages()
+                        if m.get("state") == "sentence_start")
+        self.assertIn("查好了", sentence["text"])
+        self.assertNotIn("第一點", sentence["text"])
+
+
+class TestApproval(unittest.IsolatedAsyncioTestCase):
+    async def _run_approval(self, reply_text, timeout=5.0):
+        cfg = Config()
+        cfg.approval_timeout_s = timeout
+        hermes = FakeHermes(ask_approval=True)
+        ws, session = make_session(["幫我刪檔", reply_text], hermes, cfg)
+        await say(session)
+        # wait until the approval question has been asked
+        for _ in range(100):
+            if session._pending_approval is not None:
+                break
+            await asyncio.sleep(0.05)
+        self.assertIsNotNone(session._pending_approval)
+        if reply_text is not None:
+            await say(session)
+        await asyncio.wait_for(session._process_task, timeout=10)
+        return hermes, ws
+
+    async def test_approval_allowed(self):
+        hermes, _ = await self._run_approval("允許")
+        self.assertTrue(hermes.approval_result)
+
+    async def test_approval_denied(self):
+        hermes, _ = await self._run_approval("不要")
+        self.assertFalse(hermes.approval_result)
+
+    async def test_approval_timeout_denies(self):
+        hermes, _ = await self._run_approval(None, timeout=0.3)
+        self.assertFalse(hermes.approval_result)
+
+
+class TestPersonaHelpers(unittest.TestCase):
+    def test_daily_session_id(self):
+        now = datetime(2026, 12, 30, 23, 59, tzinfo=ZoneInfo("Asia/Taipei"))
+        self.assertEqual(daily_session_id(now), "asurada-2026-12-30")
+        # UTC evening is already next day in Taipei
+        now_utc = datetime(2026, 12, 30, 17, 0, tzinfo=ZoneInfo("UTC"))
+        self.assertEqual(daily_session_id(now_utc), "asurada-2026-12-31")
+
+    def test_split_summary_full(self):
+        spoken, full = split_summary_full("摘要：重點在這。\n全文：詳細內容……")
+        self.assertEqual(spoken, "重點在這。")
+        self.assertEqual(full, "詳細內容……")
+        spoken, full = split_summary_full("就一句話。")
+        self.assertEqual((spoken, full), ("就一句話。", None))
+
+    def test_parse_approval(self):
+        self.assertTrue(parse_approval("好"))
+        self.assertTrue(parse_approval("可以，執行吧"))
+        self.assertFalse(parse_approval("不要"))
+        self.assertFalse(parse_approval("不可以"))   # deny wins over 可以 substring
+        self.assertIsNone(parse_approval("嗯……"))
+
+
+class TestQuietHours(unittest.IsolatedAsyncioTestCase):
+    def test_in_quiet_hours(self):
+        tz = ZoneInfo("Asia/Taipei")
+        self.assertTrue(in_quiet_hours(datetime(2026, 12, 30, 23, 30, tzinfo=tz)))
+        self.assertTrue(in_quiet_hours(datetime(2026, 12, 31, 3, 0, tzinfo=tz)))
+        self.assertTrue(in_quiet_hours(datetime(2026, 12, 31, 7, 59, tzinfo=tz)))
+        self.assertFalse(in_quiet_hours(datetime(2026, 12, 31, 8, 0, tzinfo=tz)))
+        self.assertFalse(in_quiet_hours(datetime(2026, 12, 30, 12, 0, tzinfo=tz)))
+
+    async def test_notify_queue_and_503(self):
+        cfg = Config()
+        service = NotifyService(cfg, lambda: None)
+        tz = ZoneInfo("Asia/Taipei")
+        night = datetime(2026, 12, 30, 23, 30, tzinfo=tz)
+        status, _ = await service.notify("提醒", urgent=False, now=night)
+        self.assertEqual(status, 202)
+        self.assertEqual(service.queue, ["提醒"])
+        status, _ = await service.notify("緊急", urgent=True, now=night)
+        self.assertEqual(status, 503)  # no device connected
+        day = datetime(2026, 12, 31, 9, 0, tzinfo=tz)
+        status, _ = await service.notify("白天", urgent=False, now=day)
+        self.assertEqual(status, 503)
+
+
+class TestHermesClient(unittest.IsolatedAsyncioTestCase):
+    async def test_runs_flow_with_approval(self):
+        seen = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            path = request.url.path
+            if path == "/v1/runs":
+                seen["run_body"] = json.loads(request.content)
+                return httpx.Response(202, json={"run_id": "r1"})
+            if path == "/v1/runs/r1/events":
+                sse = (
+                    'data: {"type":"message.delta","delta":"處理中"}\n\n'
+                    'data: {"type":"approval.request","description":"刪除檔案"}\n\n'
+                    'data: {"type":"run.completed","output":"完成了。"}\n\n'
+                )
+                return httpx.Response(200, text=sse,
+                                      headers={"content-type": "text/event-stream"})
+            if path == "/v1/runs/r1/approval":
+                seen["approval_body"] = json.loads(request.content)
+                return httpx.Response(200, json={"ok": True})
+            return httpx.Response(404)
+
+        cfg = Config()
+        client = HermesClient(cfg, transport=httpx.MockTransport(handler))
+
+        async def approve(desc):
+            seen["asked"] = desc
+            return True
+
+        out = await client.ask("刪檔", "PERSONA", "asurada-2026-12-30", approve)
+        self.assertEqual(out, "完成了。")
+        self.assertEqual(seen["run_body"]["session_id"], "asurada-2026-12-30")
+        self.assertEqual(seen["run_body"]["instructions"], "PERSONA")
+        self.assertEqual(seen["asked"], "刪除檔案")
+        self.assertTrue(seen["approval_body"]["approved"])
+
+    async def test_fallback_to_chat_completions(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.path == "/v1/runs":
+                return httpx.Response(404, json={"error": "not found"})
+            if request.url.path == "/v1/chat/completions":
+                assert request.headers["x-hermes-session-id"] == "asurada-2026-12-30"
+                return httpx.Response(200, json={
+                    "choices": [{"message": {"content": "備援回覆。"}}]})
+            return httpx.Response(404)
+
+        client = HermesClient(Config(), transport=httpx.MockTransport(handler))
+        out = await client.ask("hi", "PERSONA", "asurada-2026-12-30")
+        self.assertEqual(out, "備援回覆。")
+
+
+if __name__ == "__main__":
+    unittest.main()

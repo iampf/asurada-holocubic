@@ -1,0 +1,28 @@
+# 把這段加進 Hermes 的 docker-compose.yml（與 hermes-agent 同一個 compose 專案）
+# 橋接經 compose 內部網路連 hermes-agent:8642，Hermes API 不需 publish 到內網。
+#
+# 前置：在 Hermes 的 .env 加上（API_SERVER_KEY 自己產一串 16 字元以上隨機字）：
+#   API_SERVER_ENABLED=true
+#   API_SERVER_KEY=<random-32-chars>
+#   API_SERVER_HOST=0.0.0.0
+# 重啟 hermes-agent 後，log 應出現 API server listening on http://0.0.0.0:8642
+#
+# 橋接自己的密鑰放 bridge/.env（參考 bridge/.env.example），不要寫進 compose。
+
+services:
+  asurada-bridge:
+    build: ./asurada-holocubic/bridge
+    container_name: asurada_bridge
+    restart: always
+    env_file:
+      - ./asurada-holocubic/bridge/.env
+    environment:
+      - HERMES_BASE_URL=http://hermes-agent:8642
+      - TZ=Asia/Taipei
+    ports:
+      # 只 publish 橋接的 WebSocket 給 HoloCubic（內網）
+      - "8765:8765"
+      # 主動播報 /notify（同 port 或獨立，依 bridge README）
+      - "8766:8766"
+    depends_on:
+      - hermes-agent

@@ -1,0 +1,119 @@
+"""Proactive announcements: quiet-hours logic + tiny HTTP /notify endpoint."""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from .config import Config
+
+log = logging.getLogger(__name__)
+
+
+def in_quiet_hours(now: datetime, start_hour: int = 23, end_hour: int = 8) -> bool:
+    """True during [start_hour, 24) U [0, end_hour) local time."""
+    h = now.hour
+    if start_hour <= end_hour:
+        return start_hour <= h < end_hour
+    return h >= start_hour or h < end_hour
+
+
+class NotifyService:
+    """Decides whether a notification is spoken now, queued, or rejected."""
+
+    def __init__(self, cfg: Config, get_session) -> None:
+        self.cfg = cfg
+        self.get_session = get_session      # () -> DeviceSession | None
+        self.queue: list[str] = []
+
+    def _now(self) -> datetime:
+        return datetime.now(ZoneInfo(self.cfg.timezone))
+
+    async def notify(self, text: str, urgent: bool = False,
+                     now: datetime | None = None) -> tuple[int, dict]:
+        text = (text or "").strip()
+        if not text:
+            return 400, {"error": "empty text"}
+        now = now or self._now()
+        quiet = in_quiet_hours(now, self.cfg.quiet_start_hour, self.cfg.quiet_end_hour)
+        if quiet and not urgent:
+            self.queue.append(text)
+            log.info("notify queued (quiet hours): %s", text)
+            return 202, {"status": "queued", "reason": "quiet_hours"}
+        session = self.get_session()
+        if session is None or session.closed:
+            log.info("notify rejected, no device connected: %s", text)
+            return 503, {"error": "device not connected"}
+        await session.speak(text)
+        return 200, {"status": "spoken"}
+
+    async def flush_queue(self, now: datetime | None = None) -> int:
+        """Speak queued notifications once quiet hours end. Returns count."""
+        now = now or self._now()
+        if in_quiet_hours(now, self.cfg.quiet_start_hour, self.cfg.quiet_end_hour):
+            return 0
+        session = self.get_session()
+        if session is None or session.closed or not self.queue:
+            return 0
+        pending, self.queue = self.queue, []
+        for text in pending:
+            await session.speak(text)
+        log.info("flushed %d queued notifications", len(pending))
+        return len(pending)
+
+    async def queue_worker(self) -> None:
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await self.flush_queue()
+            except Exception as exc:
+                log.warning("notify queue flush failed: %s", exc)
+
+
+async def _read_http_request(reader: asyncio.StreamReader) -> tuple[str, str, dict, bytes]:
+    header_blob = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=10)
+    lines = header_blob.decode("iso-8859-1").split("\r\n")
+    method, path = lines[0].split(" ")[:2]
+    headers = {}
+    for line in lines[1:]:
+        if ":" in line:
+            k, v = line.split(":", 1)
+            headers[k.strip().lower()] = v.strip()
+    length = int(headers.get("content-length", "0") or 0)
+    body = await asyncio.wait_for(reader.readexactly(length), timeout=10) if length else b""
+    return method, path, headers, body
+
+
+def make_notify_handler(cfg: Config, service: NotifyService):
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            method, path, headers, body = await _read_http_request(reader)
+            if method == "GET" and path == "/health":
+                status, payload = 200, {"status": "ok"}
+            elif method == "POST" and path == "/notify":
+                if cfg.notify_token and headers.get("x-notify-token") != cfg.notify_token:
+                    status, payload = 401, {"error": "bad token"}
+                else:
+                    try:
+                        data = json.loads(body or b"{}")
+                    except json.JSONDecodeError:
+                        data = {}
+                    status, payload = await service.notify(
+                        data.get("text", ""), bool(data.get("urgent", False)))
+            else:
+                status, payload = 404, {"error": "not found"}
+        except Exception as exc:
+            log.warning("notify http error: %s", exc)
+            status, payload = 500, {"error": "internal"}
+        body_out = json.dumps(payload, ensure_ascii=False).encode()
+        writer.write(
+            f"HTTP/1.1 {status} X\r\nContent-Type: application/json\r\n"
+            f"Content-Length: {len(body_out)}\r\nConnection: close\r\n\r\n".encode()
+            + body_out
+        )
+        await writer.drain()
+        writer.close()
+
+    return handle
