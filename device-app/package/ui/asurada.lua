@@ -61,6 +61,8 @@ function M.new(cfg)
     timer = nil,
     stopped = false,
     native_font = nil,
+    lvgl = nil,        -- foreground LVGL objects when no service_ui
+    last_line = nil,
   }
 
   local function mode()
@@ -100,6 +102,76 @@ function M.new(cfg)
     })
   end
 
+
+  -- Foreground app (xiaozhi) has no service_ui canvas; it draws with
+  -- LVGL objects on the active screen instead. Same eye, other backend.
+  local SEL = (rawget(_G, "LV_PART_MAIN") or 0)
+  local function lv_circle(parent, r, color, opa)
+    local id = lv_obj_create(parent)
+    lv_obj_set_size(id, r * 2, r * 2)
+    if lv_obj_set_style_radius then lv_obj_set_style_radius(id, r, SEL) end
+    if lv_obj_set_style_bg_color then lv_obj_set_style_bg_color(id, color, SEL) end
+    if lv_obj_set_style_bg_opa then lv_obj_set_style_bg_opa(id, opa or 255, SEL) end
+    if lv_obj_set_style_border_width then lv_obj_set_style_border_width(id, 0, SEL) end
+    if lv_obj_clear_flag and (rawget(_G, "LV_OBJ_FLAG_SCROLLABLE") or 0) ~= 0 then
+      pcall(lv_obj_clear_flag, id, LV_OBJ_FLAG_SCROLLABLE)
+    end
+    return id
+  end
+
+  local function lv_label(parent, x, y, w, text, color)
+    local id = lv_label_create(parent)
+    lv_obj_set_pos(id, x, y)
+    lv_obj_set_size(id, w, 24)
+    if lv_label_set_text then lv_label_set_text(id, text) end
+    if lv_obj_set_style_text_color then lv_obj_set_style_text_color(id, color, SEL) end
+    if lv_obj_set_style_text_align then
+      lv_obj_set_style_text_align(id, rawget(_G, "LV_TEXT_ALIGN_CENTER") or 1, SEL)
+    end
+    if self.native_font and lv_obj_set_style_text_font then
+      pcall(lv_obj_set_style_text_font, id, self.native_font, SEL)
+    end
+    return id
+  end
+
+  local function lv_setup()
+    if self.lvgl then return true end
+    if not lv_scr_act or not lv_obj_create or not lv_label_create then
+      print("[asurada] no service_ui and no LVGL; cannot draw")
+      return false
+    end
+    local root = lv_scr_act()
+    if lv_obj_clean then pcall(lv_obj_clean, root) end
+    if lv_obj_set_style_bg_color then lv_obj_set_style_bg_color(root, BG, SEL) end
+    if lv_obj_set_style_bg_opa then lv_obj_set_style_bg_opa(root, 255, SEL) end
+    local g = { root = root, greens = {}, green_glows = {} }
+    g.red_l_glow = lv_circle(root, 22, RED, 40)
+    g.red_r_glow = lv_circle(root, 22, RED, 40)
+    g.red_l = lv_circle(root, 11, RED, 255)
+    g.red_r = lv_circle(root, 11, RED, 255)
+    for i = 1, 4 do
+      g.green_glows[i] = lv_circle(root, 18, GREEN[1], 40)
+      g.greens[i] = lv_circle(root, 9, GREEN[1], 255)
+    end
+    g.hub = lv_circle(root, 6, 0x9FFFC0, 255)
+    g.title = lv_label(root, 0, 10, W, "ASURADA", MUTED)
+    g.line = lv_label(root, 10, 196, W - 20, "", WHITE)
+    self.lvgl = g
+    return true
+  end
+
+  local function lv_place(id, cx, cy, r)
+    if id and lv_obj_set_pos then
+      lv_obj_set_pos(id, math.floor(cx - r + 0.5), math.floor(cy - r + 0.5))
+    end
+  end
+
+  local function lv_color(id, color)
+    if id and lv_obj_set_style_bg_color then
+      lv_obj_set_style_bg_color(id, color, SEL)
+    end
+  end
+
   local function ensure_canvas()
     if self.canvas then return true end
     if not service_ui or not service_ui.acquire then return false end
@@ -116,7 +188,53 @@ function M.new(cfg)
                   speaking = 0.11, error = 0.0 }
 
   local function render()
-    if self.stopped or not ensure_canvas() then return end
+    if self.stopped then return end
+    if not (service_ui and service_ui.acquire) then
+      if not lv_setup() then return end
+      self.tick = self.tick + 1
+      local m = mode()
+      self.angle = self.angle + (SPEED[m] or 0.05)
+      local tt = self.tick
+      local breathe = 0.72 + 0.28 * ((math.sin(tt * 0.11) + 1) / 2)
+      local green_b, red_b, orbit = breathe, 0.45 + 0.2 * breathe, ORBIT
+      if m == "listening" then
+        green_b, red_b = 1.0, 0.95
+        orbit = ORBIT + math.sin(tt * 0.35) * 5
+      elseif m == "thinking" then
+        green_b, red_b = 0.9, 0.7
+      elseif m == "speaking" then
+        local bounce = (math.sin(tt * 0.9) + 1) / 2
+        green_b = 0.75 + 0.25 * bounce
+        red_b = 0.65 + 0.35 * bounce
+        orbit = ORBIT + bounce * 6 - 3
+      elseif m == "error" then
+        green_b = 0.15
+        red_b = ((tt % 10) < 5) and 1.0 or 0.25
+      end
+      local g = self.lvgl
+      lv_place(g.red_l, 38, CY, 11); lv_place(g.red_l_glow, 38, CY, 22)
+      lv_place(g.red_r, W - 38, CY, 11); lv_place(g.red_r_glow, W - 38, CY, 22)
+      lv_color(g.red_l, dim(RED, red_b)); lv_color(g.red_r, dim(RED, red_b))
+      for i = 1, 4 do
+        local a = self.angle + (i - 1) * (math.pi / 2)
+        local x = CX + math.cos(a) * orbit
+        local y = CY + math.sin(a) * orbit * 0.78
+        lv_place(g.green_glows[i], x, y, 18)
+        lv_place(g.greens[i], x, y, 9)
+        lv_color(g.greens[i], dim(GREEN[1], green_b))
+      end
+      lv_place(g.hub, CX, CY, 6)
+      lv_color(g.hub, dim(0x9FFFC0, green_b))
+      local line = self.text ~= "" and self.text or self.notice
+      if line == "" then line = self.status end
+      line = clip(line, 24)
+      if line ~= self.last_line then
+        self.last_line = line
+        if lv_label_set_text then pcall(lv_label_set_text, g.line, line) end
+      end
+      return
+    end
+    if not ensure_canvas() then return end
     self.tick = self.tick + 1
     local m = mode()
     self.angle = self.angle + (SPEED[m] or 0.05)
@@ -195,7 +313,7 @@ function M.new(cfg)
 
   function self:setup()
     self.stopped = false
-    local font_path = (cfg.SERVICE_DIR or cfg.APP_DIR or "/sd/apps/xiaozhi-service")
+    local font_path = (cfg.SERVICE_DIR or cfg.APP_DIR or "/sd/apps/xiaozhi")
       .. "/assets/fonts/xiaozhi_common3500_16.bin"
     if not self.native_font and type(rawget(_G, "lv_font_load")) == "function" then
       local ok, handle = pcall(lv_font_load, font_path)
@@ -259,6 +377,10 @@ function M.new(cfg)
       if service_ui.hide then pcall(service_ui.hide, self.canvas) end
       if service_ui.release then pcall(service_ui.release, self.canvas) end
       self.canvas = nil
+    end
+    if self.lvgl then
+      if lv_obj_clean then pcall(lv_obj_clean, self.lvgl.root) end
+      self.lvgl = nil
     end
     if self.native_font and type(rawget(_G, "lv_font_free")) == "function" then
       pcall(lv_font_free, self.native_font)
