@@ -63,7 +63,9 @@ class Config:
         c.tts_backend = _get("TTS_BACKEND", c.tts_backend).lower()
         c.tts_voice = _get("TTS_VOICE", c.tts_voice)
         c.telegram_bot_token = _get("TELEGRAM_BOT_TOKEN")
-        c.telegram_chat_id = _get("TELEGRAM_CHAT_ID")
+        # Reuse Hermes' .env: private-chat id equals the allowed user id.
+        c.telegram_chat_id = _get("TELEGRAM_CHAT_ID") or _get(
+            "TELEGRAM_ALLOWED_USERS").split(",")[0].strip()
         c.persona_path = _get("PERSONA_PATH")
         c.approval_timeout_s = float(_get("APPROVAL_TIMEOUT_S", str(c.approval_timeout_s)))
         c.silence_stop_s = float(_get("SILENCE_STOP_S", str(c.silence_stop_s)))

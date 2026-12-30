@@ -25,11 +25,15 @@ API_SERVER_HOST=0.0.0.0
 
 1. 裝置連上家裡 Wi-Fi，Settings 裡看 IP（建議路由器做 DHCP 保留）。
 2. 先裝官方小智 Service 驗證音訊鏈路（階段 0），喚醒詞選 Hi ESP。
-3. 阿斯拉 App 就緒後：瀏覽器開 `http://<裝置IP>/devtools/`，
+3. 官方小智若卡在雲端配對身份（連大陸 tenclass 伺服器激活），不用理它：
+   開 `http://<裝置IP>/xiaozhi-service/` 設定頁把伺服器改成橋接位址；
+   設定頁被擋住就用 DevTools 編輯 `/sd/data/xiaozhi/config.json`，
+   `websocket.url` 填 `ws://<NAS-IP>:8765`、`ota.enabled` 改 `false`，重開 Service。
+4. 阿斯拉 App 就緒後：瀏覽器開 `http://<裝置IP>/devtools/`，
    把 App 檔案上傳到 `/sd/apps/asurada/`，或跑：
    `python3 scripts/deploy-device.py <裝置IP> device-app/package`
-4. 回 Launcher 重新掃描，開阿斯拉設定頁填橋接位址 `ws://<NAS-IP>:8765` 與 token。
-5. 說「Hi ESP」測試；更新 App 時重跑部署腳本覆蓋即可，不用拔 SD 卡。
+5. 回 Launcher 重新掃描，開阿斯拉設定頁填橋接位址 `ws://<NAS-IP>:8765` 與 token。
+6. 說「Hi ESP」測試；更新 App 時重跑部署腳本覆蓋即可，不用拔 SD 卡。
 
 ## 4. 驗證清單
 
