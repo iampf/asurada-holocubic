@@ -39,6 +39,9 @@ class DeviceSession:
         self._pcm = bytearray()
         self._heard_speech = False
         self._silence_s = 0.0
+        self._listen_frames = 0
+        self._speech_frames = 0
+        self._peak_rms = 0.0
         self._process_task: asyncio.Task | None = None
         self._pending_approval: asyncio.Future[bool] | None = None
         self._send_lock = asyncio.Lock()
@@ -114,6 +117,9 @@ class DeviceSession:
             self._pcm = bytearray()
             self._heard_speech = False
             self._silence_s = 0.0
+            self._listen_frames = 0
+            self._speech_frames = 0
+            self._peak_rms = 0.0
             log.info("listen start (mode=%s)", obj.get("mode"))
         elif state == "stop":
             if self.listening:
@@ -131,13 +137,20 @@ class DeviceSession:
         pcm = self.codec.decode_frame(frame)
         self._pcm.extend(pcm)
         rms = pcm_rms(pcm)
-        if rms >= self.cfg.silence_rms_threshold:
-            self._heard_speech = True
+        self._listen_frames += 1
+        self._peak_rms = max(self._peak_rms, rms)
+        # Grace period: the wake-word tail / room noise right after wake
+        # must not arm the silence stop before the user starts speaking.
+        in_grace = self._listen_frames * FRAME_MS / 1000 < 2.5
+        if rms >= self.cfg.silence_rms_threshold and not in_grace:
+            self._speech_frames += 1
+            if self._speech_frames * FRAME_MS / 1000 >= 0.3:
+                self._heard_speech = True
             self._silence_s = 0.0
         elif self._heard_speech:
             self._silence_s += FRAME_MS / 1000
             if self._silence_s >= self.cfg.silence_stop_s:
-                log.info("silence stop after %.1fs", self._silence_s)
+                log.info("silence stop after %.1fs (peak rms %.0f)", self._silence_s, self._peak_rms)
                 self.listening = False
                 self._finish_utterance()
                 return
@@ -173,6 +186,7 @@ class DeviceSession:
             return
         log.info("STT: %s", text)
         if not text:
+            await self.speak("我沒聽清楚，再說一次好嗎？")
             return
         await self._send_json({"type": "stt", "text": text,
                                "session_id": self.session_id})
