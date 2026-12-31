@@ -58,28 +58,41 @@ class EdgeTTS:
         return out
 
 
-class PiperTTS:
-    """Local Piper TTS. Voice (PIPER_VOICE) auto-downloads to /cache.
+# Community Taiwanese-Mandarin Piper voice (female base; pitch-shifted
+# down by voicefx to a deep male register). Official Piper voices only
+# ship zh_CN, which sounds textbook-Mandarin ("字正腔圓").
+TW_PIPER_VOICE = "yt-chinese_female"
+TW_PIPER_BASE = ("https://huggingface.co/colafly/piper_zh_tw/"
+                 "resolve/main/")
 
-    Default zh_CN-chaowen-medium is Piper's Mandarin male voice
-    (huayan/xiao_ya are female). Set PIPER_VOICE=zh_CN-huayan-medium
-    to go back to the previous female voice.
+
+class PiperTTS:
+    """Local Piper TTS; voice model auto-downloads to /cache.
+
+    Default voice is cfg.piper_voice (zh_CN-chaowen-medium, Mandarin
+    male). Pass voice/base to use another model, e.g. the Taiwanese
+    TW_PIPER_VOICE above.
     """
 
     @property
     def VOICE(self) -> str:
-        return self.cfg.piper_voice
+        return self._voice_name
 
     @property
     def BASE(self) -> str:
+        if self._base:
+            return self._base
         # zh_CN-chaowen-medium -> zh/zh_CN/chaowen/medium/
         locale, name, quality = self.VOICE.split("-", 2)
         lang = locale.split("_")[0]
         return ("https://huggingface.co/rhasspy/piper-voices/resolve/main/"
                 f"{lang}/{locale}/{name}/{quality}/")
 
-    def __init__(self, cfg: Config) -> None:
+    def __init__(self, cfg: Config, voice: str | None = None,
+                 base: str | None = None) -> None:
         self.cfg = cfg
+        self._voice_name = voice or cfg.piper_voice
+        self._base = base
         self._voice = None
 
     def _load(self):
@@ -122,27 +135,60 @@ class PiperTTS:
 
 
 class ChainTTS:
-    """Piper local first (fast, no cloud), Edge as fallback with timeout."""
+    """TTS engine chain selected by TTS_BACKEND, voicefx applied after.
+
+    piper-tw (default): local Taiwanese-accent Piper, then local
+        zh_CN Piper. No cloud unless TTS_EDGE_FALLBACK=true.
+    piper: local zh_CN Piper only (+ optional Edge fallback).
+    edge: Microsoft cloud zh-TW male first (text leaves the LAN),
+        local zh_CN Piper as fallback.
+    Auto pitch depends on the engine that actually spoke: the TW
+    base voice is female (~-6 semitones to reach a deep male
+    register); chaowen/Edge are already male (~-1.5).
+    """
 
     def __init__(self, cfg: Config) -> None:
-        self.piper = PiperTTS(cfg)
-        self.edge = EdgeTTS(cfg)
+        self.cfg = cfg
+        tw = PiperTTS(cfg, voice=TW_PIPER_VOICE, base=TW_PIPER_BASE)
+        cn = PiperTTS(cfg)
+        edge = EdgeTTS(cfg)
+        # (name, engine, auto pitch semitones, timeout s)
+        if cfg.tts_backend == "edge":
+            self.engines = [("edge", edge, -1.5, 10),
+                            ("piper", cn, -1.5, 30)]
+        elif cfg.tts_backend == "piper":
+            self.engines = [("piper", cn, -1.5, 30)]
+        else:  # piper-tw and anything unknown
+            self.engines = [("piper-tw", tw, -6.0, 30),
+                            ("piper", cn, -1.5, 30)]
+        if cfg.tts_backend != "edge" and cfg.tts_edge_fallback:
+            self.engines.append(("edge", edge, -1.5, 10))
+        # Kept for tests/back-compat.
+        self.piper = cn
+        self.edge = edge
 
     async def synthesize(self, text: str) -> bytes:
-        try:
-            pcm = await asyncio.wait_for(self.piper.synthesize(text), timeout=30)
-        except Exception as exc:
-            log.warning("piper tts failed (%s); falling back to edge", exc)
-            pcm = await asyncio.wait_for(self.edge.synthesize(text), timeout=10)
-        # Deep + slightly mechanical Asurada voice (tunable, 0 = off).
-        if (self.cfg.tts_pitch_semitones or self.cfg.tts_robot
-                or self.cfg.tts_speed != 1.0 or self.cfg.tts_echo):
-            from .voicefx import apply_voice_fx
-            pcm = await asyncio.to_thread(
-                apply_voice_fx, pcm, SAMPLE_RATE,
-                self.cfg.tts_pitch_semitones, self.cfg.tts_robot,
-                self.cfg.tts_speed, self.cfg.tts_echo)
-        return pcm
+        last_exc: Exception | None = None
+        for name, engine, auto_pitch, timeout in self.engines:
+            try:
+                pcm = await asyncio.wait_for(
+                    engine.synthesize(text), timeout=timeout)
+            except Exception as exc:
+                log.warning("tts %s failed (%s); trying next", name, exc)
+                last_exc = exc
+                continue
+            pitch = (self.cfg.tts_pitch_semitones
+                     if self.cfg.tts_pitch_semitones is not None
+                     else auto_pitch)
+            if (pitch or self.cfg.tts_robot
+                    or self.cfg.tts_speed != 1.0 or self.cfg.tts_echo):
+                from .voicefx import apply_voice_fx
+                pcm = await asyncio.to_thread(
+                    apply_voice_fx, pcm, SAMPLE_RATE,
+                    pitch, self.cfg.tts_robot,
+                    self.cfg.tts_speed, self.cfg.tts_echo)
+            return pcm
+        raise RuntimeError(f"all tts engines failed: {last_exc}")
 
 
 def make_tts(cfg: Config):

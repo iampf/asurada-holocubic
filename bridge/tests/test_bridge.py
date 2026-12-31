@@ -502,6 +502,27 @@ class TestVoiceFx(unittest.TestCase):
         self.assertEqual(cfg.piper_voice, "zh_CN-chaowen-medium")
         self.assertIn("zh/zh_CN/chaowen/medium/", PiperTTS(cfg).BASE)
 
+    def test_tts_default_taiwan_local_no_cloud(self):
+        from asurada_bridge.tts import ChainTTS, TW_PIPER_BASE
+        cfg = Config()
+        self.assertEqual(cfg.tts_backend, "piper-tw")
+        self.assertFalse(cfg.tts_edge_fallback)
+        self.assertIsNone(cfg.tts_pitch_semitones)  # auto per engine
+        chain = ChainTTS(cfg)
+        names = [n for n, *_ in chain.engines]
+        self.assertEqual(names, ["piper-tw", "piper"])  # no cloud
+        self.assertEqual(chain.engines[0][2], -6.0)     # female->male
+        self.assertIn("colafly/piper_zh_tw", TW_PIPER_BASE)
+
+    def test_tts_edge_backend_and_fallback_opt_in(self):
+        from asurada_bridge.tts import ChainTTS
+        cfg = Config(tts_backend="edge")
+        self.assertEqual([n for n, *_ in ChainTTS(cfg).engines],
+                         ["edge", "piper"])
+        cfg = Config(tts_backend="piper-tw", tts_edge_fallback=True)
+        self.assertEqual([n for n, *_ in ChainTTS(cfg).engines],
+                         ["piper-tw", "piper", "edge"])
+
 
 if __name__ == "__main__":
     unittest.main()

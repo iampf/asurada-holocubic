@@ -35,10 +35,15 @@ class Config:
     whisper_compute_type: str = "int8"
     mock_stt_text: str = "阿斯拉，測試一下"
 
-    tts_backend: str = "edge"       # edge | mock
-    tts_voice: str = "zh-TW-YunJheNeural"   # Edge fallback voice
+    # piper-tw = local Taiwanese-accent Piper (default, no cloud)
+    # piper    = local zh_CN chaowen male; edge = MS cloud zh-TW male
+    tts_backend: str = "piper-tw"
+    tts_voice: str = "zh-TW-YunJheNeural"   # Edge voice (cloud)
+    tts_edge_fallback: bool = False  # allow cloud Edge if local TTS fails
     piper_voice: str = "zh_CN-chaowen-medium"  # local Piper voice (male)
-    tts_pitch_semitones: float = -1.5   # negative = deeper; 0 = original
+    # None = auto per engine (piper-tw female base needs ~-6 to sound
+    # male; chaowen/Edge male ~-1.5). Set TTS_PITCH_SEMITONES to force.
+    tts_pitch_semitones: float | None = None
     tts_robot: float = 0.35             # mechanical colour 0..1; 0 = off
     tts_speed: float = 0.95             # <1 slower/measured; 1 = original
     tts_echo: float = 0.25              # cockpit resonance 0..1; 0 = off
@@ -76,9 +81,11 @@ class Config:
         c.mock_stt_text = _get("MOCK_STT_TEXT", c.mock_stt_text)
         c.tts_backend = _get("TTS_BACKEND", c.tts_backend).lower()
         c.tts_voice = _get("TTS_VOICE", c.tts_voice)
+        c.tts_edge_fallback = _get_bool(
+            "TTS_EDGE_FALLBACK", c.tts_edge_fallback)
         c.piper_voice = _get("PIPER_VOICE", c.piper_voice)
-        c.tts_pitch_semitones = float(_get(
-            "TTS_PITCH_SEMITONES", str(c.tts_pitch_semitones)))
+        _pitch = _get("TTS_PITCH_SEMITONES")
+        c.tts_pitch_semitones = float(_pitch) if _pitch else None
         c.tts_robot = float(_get("TTS_ROBOT", str(c.tts_robot)))
         c.tts_speed = float(_get("TTS_SPEED", str(c.tts_speed)))
         c.tts_echo = float(_get("TTS_ECHO", str(c.tts_echo)))

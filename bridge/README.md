@@ -73,10 +73,11 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 | `STT_BACKEND` | `whisper` | `whisper` 或 `mock` |
 | `WHISPER_MODEL` | `base` | tiny/base/small/medium，依 NAS CPU 選 |
 | `WHISPER_LANGUAGE` | `zh` | 辨識語言 |
-| `TTS_BACKEND` | `edge` | `edge` 或 `mock` |
-| `TTS_VOICE` | `zh-TW-YunJheNeural` | edge-tts 備援聲音 |
+| `TTS_BACKEND` | `piper-tw` | `piper-tw` 本機台灣腔 Piper（預設，不上雲）；`piper` 本機 zh_CN 男聲；`edge` 微軟雲端 zh-TW 男聲（文字上雲）；`mock` |
+| `TTS_VOICE` | `zh-TW-YunJheNeural` | Edge 雲端聲音（zh-TW 男聲） |
+| `TTS_EDGE_FALLBACK` | `false` | 本機 TTS 失敗時是否允許改用雲端 Edge（文字上雲） |
 | `PIPER_VOICE` | `zh_CN-chaowen-medium` | 本機 Piper 聲音（chaowen 男聲；`zh_CN-huayan-medium` 為原女聲） |
-| `TTS_PITCH_SEMITONES` | `-1.5` | 音高調整半音（負數更低沉，0 原聲） |
+| `TTS_PITCH_SEMITONES` | （自動） | 音高半音；不設時依引擎自動（piper-tw 女聲底 -6 轉低沉男聲，chaowen/Edge -1.5），設值強制覆寫，0 原聲 |
 | `TTS_ROBOT` | `0.35` | 機械感強度 0–1（0 關閉） |
 | `TTS_SPEED` | `0.95` | 語速（<1 較沉穩緩慢，1 原速） |
 | `TTS_ECHO` | `0.25` | 駕駛艙共鳴/電子空間感 0–1（0 關閉） |
@@ -87,6 +88,8 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 | `FOLLOW_UP_LISTEN` | `false` | 回覆後是否重開麥克風等追問（預設直接回待命） |
 | `SILENCE_STOP_S` | `1.2` | 靜默多久自動結束收音 |
 | `BRIDGE_TIMEZONE` | `Asia/Taipei` | 每日 session 與安靜時段時區 |
+
+台灣腔說明：官方 Piper 只有 zh_CN 聲音（字正腔圓）；`piper-tw` 用社群台灣華語模型 `colafly/piper_zh_tw`（女聲底，首次啟動自動下載約 63MB 到快取 volume），再降調+機械感/共鳴 DSP 轉成低沉男聲，全程本機。想要最道地台灣男聲可改 `TTS_BACKEND=edge`（YunJhe），但文字會送微軟雲端，且 Edge 曾回 1006 拒絕連線、可用性不保證。BreezyVoice（聯發科台灣華語）品質最好但原版需 GPU/大記憶體，GGUF 量化版約 470MB 需另建 codec.cpp runtime，NAS 即時延遲未驗證，暫不採用。
 
 ## 行為說明
 
