@@ -18,8 +18,8 @@ IDLE 處理器主動 `close_audio_channel()` 關閉 WebSocket。橋接提醒/`/n
   不採用。
 
 ## 實作
-`scripts/resident_patch.py` 對官方 `runtime.lua`（4 處）與
-`playback_session.lua`（1 處）套 patch
+`scripts/resident_patch.py` 對官方 `runtime.lua`、
+`playback_session.lua`、`protocol.lua` 套 patch
 （官方程式碼不進 repo；部署包只供使用者本機）：
 1. IDLE 不再關閉 WebSocket，音訊維持 wake 模式。
 2. 既有 1.5 秒 timer 內加節流（約 15 秒）重連檢查：IDLE 且未連線就
@@ -37,27 +37,41 @@ IDLE 處理器主動 `close_audio_channel()` 關閉 WebSocket。橋接提醒/`/n
    （tts start → sentence_start → Opus → tts stop）本來就正確，
    不需改橋接。
 
+5. （v3，2026-12-31 真機「回覆後自動收音誤觸發」後補）官方
+   `runtime.lua` 的 `tts_stop` 處理一律切 LISTENING：每次回覆/提醒
+   播完裝置自己開麥克風收環境音上傳，橋接辨識出亂碼長句送 Hermes
+   並播回覆，待命狀態被弄亂（3 分鐘提醒因此沒反應）。且裝置原本
+   忽略伺服器送的 listen start/stop。v3 改為：`tts_stop` 一律回
+   IDLE 待命；`protocol.lua` 轉發伺服器 listen start/stop，
+   runtime 收到 start 才進 LISTENING（喚醒 ack 後、追問、口頭批准
+   回答由橋接明確重開）、stop 回 IDLE。橋接端同步加武裝閘門：
+   只接受喚醒觸發的聆聽窗口，待命時裝置自動 `listen start`
+   直接抑制（音訊丟棄、不 STT、不送 Hermes；`mode=manual`
+   手動按鍵一律接受）。兩邊任一邊更新都能擋住誤觸發，
+   都更新時裝置連環境音都不再上傳。
+
 橋接端配合：`/notify` 的 `queue_if_offline` 修正一併納入
 （Hermes HTTP 推送帶 `{"urgent":true,"queue_if_offline":true}` 時，
 離線回 202 + Telegram 保底 + 排隊；常駐後裝置通常在線，直接出聲）。
 橋接提醒排程本來就走 `queue_if_offline=True`。
 
 ## 部署（使用者執行）
-部署包 `wakeword/resident-notify-v2.zip`（runtime.lua +
-playback_session.lua + README；已裝 v1 只需補 playback_session.lua）。
-1. DevTools 備份裝置 `/sd/apps/xiaozhi/runtime.lua` 與
-   `/sd/apps/xiaozhi/playback_session.lua`（還原用）。
-2. 上傳部署包兩個 .lua 蓋 `/sd/apps/xiaozhi/` 同名檔案。
+部署包 `wakeword/resident-notify-v3.zip`（runtime.lua +
+playback_session.lua + protocol.lua + README）。
+1. DevTools 備份裝置 `/sd/apps/xiaozhi/runtime.lua`、
+   `playback_session.lua`、`protocol.lua`（還原用）。
+2. 上傳部署包三個 .lua 蓋 `/sd/apps/xiaozhi/` 同名檔案。
 3. 重開小智 App。橋接 log 應看到 device connected（不用先喚醒）。
-4. 測：喊「Hey 阿斯拉」說「1分鐘後提醒我喝水」，等它回待命，
-   1 分鐘後應自己出聲「提醒你喝水」並顯示字幕，不需再喚醒。
-5. NAS 橋接照常 `git pull && docker compose up -d --build asurada-bridge`
-   （含 queue_if_offline 修正；v2 無橋接改動）。
+4. NAS 橋接 `git pull && docker compose up -d --build asurada-bridge`
+   （含待命自動收音抑制；只更新橋接也能先擋誤觸發）。
+5. 測：喊「Hey 阿斯拉」說「3分鐘後提醒我喝水」，回待命後不應
+   再自己收音回話；3 分鐘後應自己出聲「提醒你喝水」並顯示字幕。
 
-還原：備份的官方兩個檔案蓋回、重開 App。
-官方 App 更新後兩個檔案被覆蓋，提醒又會變回離線排隊/只出字幕；
-重跑 `python3 scripts/resident_patch.py <app目錄>`（一次 patch 兩檔）
-再上傳即可（patch 錨點對不上會直接報錯，不會產出半套檔案）。
+還原：備份的官方三個檔案蓋回、重開 App。
+官方 App 更新後三個檔案被覆蓋，提醒又會變回離線排隊/只出字幕/
+自動收音；重跑 `python3 scripts/resident_patch.py <app目錄>`
+（一次 patch 三檔）再上傳即可（patch 錨點對不上會直接報錯，
+不會產出半套檔案）。
 
 ## 風險
 - v1 真機已驗證：待命連線保持、提醒準時到達並顯示字幕；

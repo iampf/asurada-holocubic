@@ -96,7 +96,12 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 - **待命行為**：喚醒後 `LISTEN_TIMEOUT_S`（預設 5 秒）內沒講話就靜默
   回待命，不播「沒聽清楚」；回覆播完直接回待命等下次喚醒，不再開
   追問窗口（要追問把 `FOLLOW_UP_LISTEN=true`）。辨識結果為空（只有
-  噪音）同樣靜默回待命。
+  噪音）同樣靜默回待命。橋接只接受喚醒觸發的聆聽窗口（喚醒 ack 後、
+  追問、口頭批准回答；手動按鍵 `mode=manual` 一律接受）：官方 App
+  在每次 TTS 結束後會自己進 LISTENING 收環境音上傳，待命時這種
+  自動 `listen start` 直接抑制（回 `listen stop`、音訊丟棄），不辨識、
+  不送 Hermes、不回話。裝置端常駐 patch v3 另讓 `tts_stop` 回 IDLE
+  不再自動收音，兩邊配合最完整（見 `docs/resident-notify.md`）。
 - **語音提醒**：簡單的相對時間提醒由橋接自己攔截排程，不經 Hermes
   （Hermes 沒有呼叫 /notify 的管道，交給它提醒會消失）。支援
   「幫我設定一個10分鐘的提醒」「10分鐘後提醒我喝水」「提醒我半小時後
@@ -133,9 +138,11 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 4. 裝置送的 Opus frame 是否為 60 ms/16 kHz mono，以及 protocol version
    欄位（v1 binary 直接是 Opus；v2/v3 有 header 的版本未實作，
    若裝置預設 v3 需在設定改 v1 或補 header 解析）。
-5. TTS 播完後裝置是否自動重開麥克風送 `listen start`（口頭批准依賴
-   這個行為；一般回覆後橋接會送 `listen stop` 回待命）；若否，
-   需裝置端 App 配合。
+5. ~~TTS 播完後裝置是否自動重開麥克風~~ 已真機確認：會（官方
+   `tts_stop` 處理一律進 LISTENING），且裝置忽略伺服器 listen
+   start/stop。橋接已改為只接受喚醒武裝的窗口、抑制待命自動收音，
+   口頭批准改由橋接主動重開窗口；裝置端常駐 patch v3 讓
+   `tts_stop` 回 IDLE 並 honour 伺服器 listen start/stop。
 6. Hermes `/v1/runs` 的 approval 回覆 body 格式：目前同時送
    `{"approved": bool, "decision": "approve"|"deny"}`，需對真 Hermes 確認。
 7. `approval.request` 事件的描述欄位名稱（目前依序取

@@ -75,8 +75,15 @@ def make_session(stt_texts, hermes, cfg=None):
 
 
 async def say(session, pcm=None):
-    """Simulate one utterance: listen start, audio frames, listen stop."""
+    """Simulate one utterance: wake, listen start, audio frames, stop.
+
+    If a listen window is already armed (approval answer), skip the wake.
+    """
     codec = OpusCodec()
+    if not session.listening:
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "detect", "text": "Hey 阿斯拉"}))
+        await session._ack_task
     await session.handle_message(json.dumps(
         {"type": "listen", "state": "start", "mode": "auto"}))
     for frame in codec.encode_pcm(pcm or tone_pcm()):
@@ -131,8 +138,8 @@ class TestHelloAndFlow(unittest.IsolatedAsyncioTestCase):
         finally:
             session_mod.send_telegram = orig
         self.assertEqual(sent["text"], "第一點……第二點……")
-        sentence = next(m for m in ws.json_messages()
-                        if m.get("state") == "sentence_start")
+        sentence = [m for m in ws.json_messages()
+                    if m.get("state") == "sentence_start"][-1]  # after ack
         self.assertIn("查好了", sentence["text"])
         self.assertNotIn("第一點", sentence["text"])
 
@@ -315,7 +322,7 @@ class TestStandbyBehaviour(unittest.IsolatedAsyncioTestCase):
         ws, session = make_session(["路況如何"], FakeHermes())
         await say(session)
         await session._process_task
-        self.assertEqual(listen_states(ws), ["stop"])   # no follow-up reopen
+        self.assertEqual(listen_states(ws), ["start", "stop"])  # ack reopen, then standby
         self.assertFalse(session.listening)
 
     async def test_follow_up_listen_opt_in(self):
@@ -324,15 +331,15 @@ class TestStandbyBehaviour(unittest.IsolatedAsyncioTestCase):
         ws, session = make_session(["路況如何"], FakeHermes(), cfg)
         await say(session)
         await session._process_task
-        self.assertEqual(listen_states(ws), ["start"])
+        self.assertEqual(listen_states(ws), ["start", "start"])  # ack + follow-up
         self.assertTrue(session.listening)
 
     async def test_empty_stt_is_silent(self):
         ws, session = make_session([""], FakeHermes())
         await say(session)
         await session._process_task
-        self.assertEqual(spoken_texts(ws), [])          # no 「沒聽清楚」
-        self.assertEqual(listen_states(ws), ["stop"])
+        self.assertEqual(spoken_texts(ws), ["收到，請指示。"])  # ack only, no 「沒聽清楚」
+        self.assertEqual(listen_states(ws), ["start", "stop"])
 
     async def test_no_speech_timeout_default_5s(self):
         self.assertEqual(Config().listen_timeout_s, 5.0)
@@ -340,14 +347,52 @@ class TestStandbyBehaviour(unittest.IsolatedAsyncioTestCase):
         cfg.listen_timeout_s = 0.2
         ws, session = make_session([], FakeHermes(), cfg)
         await session.handle_message(json.dumps(
+            {"type": "listen", "state": "detect", "text": "Hey 阿斯拉"}))
+        await session._ack_task
+        await session.handle_message(json.dumps(
             {"type": "listen", "state": "start", "mode": "auto"}))
         session._listen_started -= 1        # pretend the window elapsed
         codec = OpusCodec()
         for frame in codec.encode_pcm(b"\x00\x00" * 16000):
             await session.handle_message(frame)
         self.assertFalse(session.listening)
-        self.assertEqual(listen_states(ws), ["stop"])
-        self.assertEqual(spoken_texts(ws), [])
+        self.assertEqual(listen_states(ws), ["start", "stop"])
+        self.assertEqual(spoken_texts(ws), ["收到，請指示。"])
+
+    async def test_unsolicited_auto_listen_in_standby_suppressed(self):
+        # Official app re-enters LISTENING after every TTS and streams
+        # ambient sound; in standby that must not reach STT/Hermes.
+        hermes = FakeHermes()
+        ws, session = make_session(["環境噪音亂碼"], hermes)
+        await say(session, )  # normal wake + utterance first
+        await session._process_task
+        self.assertEqual(len(hermes.calls), 1)
+        # Device auto-listen after the reply (the 2026-12-31 bug):
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "start", "mode": "auto"}))
+        codec = OpusCodec()
+        for frame in codec.encode_pcm(tone_pcm(1.0)):
+            await session.handle_message(frame)
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "stop"}))
+        await asyncio.sleep(0.05)
+        self.assertFalse(session.listening)
+        self.assertEqual(len(hermes.calls), 1)      # no garbage utterance
+        self.assertEqual(listen_states(ws)[-1], "stop")  # suppression reply
+
+    async def test_manual_listen_start_always_honoured(self):
+        hermes = FakeHermes()
+        ws, session = make_session(["路況如何"], hermes)
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "start", "mode": "manual"}))
+        self.assertTrue(session.listening)
+        codec = OpusCodec()
+        for frame in codec.encode_pcm(tone_pcm()):
+            await session.handle_message(frame)
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "stop"}))
+        await session._process_task
+        self.assertEqual(len(hermes.calls), 1)
 
 
 class TestReminders(unittest.IsolatedAsyncioTestCase):
@@ -402,7 +447,7 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         await say(session)
         await session._process_task
         self.assertEqual(hermes.calls, [])              # Hermes not involved
-        self.assertEqual(spoken_texts(ws), ["好，10分鐘後提醒你。"])
+        self.assertEqual(spoken_texts(ws), ["收到，請指示。", "好，10分鐘後提醒你。"])
         self.assertEqual(session.reminders.pending, 1)
         for task in list(session.reminders._tasks):
             task.cancel()

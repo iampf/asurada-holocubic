@@ -42,6 +42,11 @@ class DeviceSession:
         self.codec = OpusCodec()
         self.session_id = uuid.uuid4().hex
         self.listening = False
+        # Only a wake-triggered window may capture audio. The official app
+        # re-enters LISTENING by itself after every TTS (tts_stop handler)
+        # and streams ambient sound; unsolicited listen starts in standby
+        # are suppressed so they never reach STT/Hermes.
+        self._listen_armed = False
         self._pcm = bytearray()
         self._heard_speech = False
         self._silence_s = 0.0
@@ -111,6 +116,7 @@ class DeviceSession:
         # Shorter grace after ack: user is cued and about to speak.
         self._listen_frames = int(1.5 * 1000 / FRAME_MS)
         self.listening = True
+        self._listen_armed = True
         self._listen_started = time.monotonic()
         await self._send_json({"type": "listen", "state": "start",
                                "mode": "auto", "session_id": self.session_id})
@@ -123,6 +129,7 @@ class DeviceSession:
     async def _return_to_standby(self) -> None:
         """Stop listening; wait for the next wake word. Silent by design."""
         self.listening = False
+        self._listen_armed = False
         self._pcm = bytearray()
         await self._send_json({"type": "listen", "state": "stop",
                                "session_id": self.session_id})
@@ -137,9 +144,11 @@ class DeviceSession:
     async def _wake_ack(self) -> None:
         try:
             await self.speak("收到，請指示。")
-            await self._reopen_listen()
         except Exception as exc:
             log.warning("wake ack failed: %s", exc)
+        # Wake already happened: open the command window even if the
+        # ack TTS failed.
+        await self._reopen_listen()
 
     async def _on_hello(self, obj: dict) -> None:
         log.info("hello from device: %s", {k: obj.get(k) for k in ("version", "transport")})
@@ -161,6 +170,17 @@ class DeviceSession:
             if self._ack_task and not self._ack_task.done():
                 log.info("listen start deferred until wake ack finishes")
                 return
+            if not self._listen_armed and obj.get("mode") != "manual":
+                # Standby: the app auto-listens after TTS on its own.
+                # Suppress it -- no capture, no STT, no Hermes, no reply.
+                # (Manual = user pressed to talk; always honoured.)
+                log.info("unsolicited listen start suppressed (standby)")
+                self.listening = False
+                self._pcm = bytearray()
+                await self._send_json({"type": "listen", "state": "stop",
+                                       "session_id": self.session_id})
+                return
+            self._listen_armed = True
             self.listening = True
             self._listen_started = time.monotonic()
             self._pcm = bytearray()
@@ -219,6 +239,9 @@ class DeviceSession:
             self._finish_utterance()
 
     def _finish_utterance(self) -> None:
+        # Window consumed: further device auto-listen is unsolicited
+        # unless we explicitly reopen (follow-up / approval / next wake).
+        self._listen_armed = False
         pcm = bytes(self._pcm)
         self._pcm = bytearray()
         if len(pcm) < 1600:  # < 50 ms, ignore clicks
@@ -299,6 +322,9 @@ class DeviceSession:
     async def _ask_approval(self, description: str) -> bool:
         """Ask by voice and wait for the next utterance. Timeout = deny."""
         await self.speak(f"要執行「{description}」，允許嗎？")
+        # Arm a fresh window for the spoken answer (standby suppression
+        # would otherwise drop it).
+        await self._reopen_listen()
         loop = asyncio.get_running_loop()
         self._pending_approval = loop.create_future()
         try:
@@ -307,6 +333,7 @@ class DeviceSession:
         except asyncio.TimeoutError:
             log.info("approval timed out after %.0fs; denying",
                      self.cfg.approval_timeout_s)
+            await self._return_to_standby()
             return False
         finally:
             self._pending_approval = None
