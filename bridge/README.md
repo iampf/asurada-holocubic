@@ -78,6 +78,8 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | （空=跳過） | 長答案全文送 Telegram |
 | `PERSONA_PATH` | `../hermes/persona.md` | 阿斯拉人格稿，讀不到用內建預設 |
 | `APPROVAL_TIMEOUT_S` | `10` | 口頭批准等待秒數，逾時自動拒絕 |
+| `LISTEN_TIMEOUT_S` | `5` | 喚醒後無語音多久靜默回待命 |
+| `FOLLOW_UP_LISTEN` | `false` | 回覆後是否重開麥克風等追問（預設直接回待命） |
 | `SILENCE_STOP_S` | `1.2` | 靜默多久自動結束收音 |
 | `BRIDGE_TIMEZONE` | `Asia/Taipei` | 每日 session 與安靜時段時區 |
 
@@ -91,6 +93,18 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 - **長答案**：人格稿要求模型輸出「摘要：…／全文：…」，橋接只唸摘要，
   全文經 Telegram Bot API `sendMessage` 送出（只發送、不 polling，
   不會跟 Hermes 搶訊息）。
+- **待命行為**：喚醒後 `LISTEN_TIMEOUT_S`（預設 5 秒）內沒講話就靜默
+  回待命，不播「沒聽清楚」；回覆播完直接回待命等下次喚醒，不再開
+  追問窗口（要追問把 `FOLLOW_UP_LISTEN=true`）。辨識結果為空（只有
+  噪音）同樣靜默回待命。
+- **語音提醒**：簡單的相對時間提醒由橋接自己攔截排程，不經 Hermes
+  （Hermes 沒有呼叫 /notify 的管道，交給它提醒會消失）。支援
+  「幫我設定一個10分鐘的提醒」「10分鐘後提醒我喝水」「提醒我半小時後
+  關火」「一個半小時後提醒我開會」「三分鐘後叫我起床」等說法（數字
+  可中文可阿拉伯、秒/分鐘/小時、24 小時內）；橋接先回「好，10分鐘後
+  提醒你」，到時出聲播報，裝置不在線時排隊、重連後補播。絕對時間、
+  週期性提醒不攔截，仍交 Hermes。提醒只存在記憶體，橋接重啟會遺失
+  未到期的提醒。
 - **主動播報**：`POST /notify`，header `X-Notify-Token`，
   body `{"text": "...", "urgent": false}`。裝置未連線回 503；
   安靜時段非 urgent 回 202 排隊，早上 8 點後裝置在線時補播。
@@ -112,8 +126,9 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 4. 裝置送的 Opus frame 是否為 60 ms/16 kHz mono，以及 protocol version
    欄位（v1 binary 直接是 Opus；v2/v3 有 header 的版本未實作，
    若裝置預設 v3 需在設定改 v1 或補 header 解析）。
-5. TTS 播完後裝置是否自動重開麥克風送 `listen start`（追問 10 秒窗口
-   與口頭批准都依賴這個行為）；若否，需裝置端 App 配合。
+5. TTS 播完後裝置是否自動重開麥克風送 `listen start`（口頭批准依賴
+   這個行為；一般回覆後橋接會送 `listen stop` 回待命）；若否，
+   需裝置端 App 配合。
 6. Hermes `/v1/runs` 的 approval 回覆 body 格式：目前同時送
    `{"approved": bool, "decision": "approve"|"deny"}`，需對真 Hermes 確認。
 7. `approval.request` 事件的描述欄位名稱（目前依序取

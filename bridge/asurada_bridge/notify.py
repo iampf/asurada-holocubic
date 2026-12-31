@@ -26,13 +26,15 @@ class NotifyService:
     def __init__(self, cfg: Config, get_session) -> None:
         self.cfg = cfg
         self.get_session = get_session      # () -> DeviceSession | None
-        self.queue: list[str] = []
+        self.queue: list[str] = []          # quiet-hours queue
+        self.urgent_queue: list[str] = []   # offline queue, spoken on reconnect
 
     def _now(self) -> datetime:
         return datetime.now(ZoneInfo(self.cfg.timezone))
 
     async def notify(self, text: str, urgent: bool = False,
-                     now: datetime | None = None) -> tuple[int, dict]:
+                     now: datetime | None = None,
+                     queue_if_offline: bool = False) -> tuple[int, dict]:
         text = (text or "").strip()
         if not text:
             return 400, {"error": "empty text"}
@@ -44,23 +46,32 @@ class NotifyService:
             return 202, {"status": "queued", "reason": "quiet_hours"}
         session = self.get_session()
         if session is None or session.closed:
+            if queue_if_offline:
+                # e.g. a reminder firing while the device is away: speak it
+                # when the device reconnects (queue_worker flushes).
+                (self.urgent_queue if urgent else self.queue).append(text)
+                log.info("notify queued (device offline): %s", text)
+                return 202, {"status": "queued", "reason": "device_offline"}
             log.info("notify rejected, no device connected: %s", text)
             return 503, {"error": "device not connected"}
         await session.speak(text)
         return 200, {"status": "spoken"}
 
     async def flush_queue(self, now: datetime | None = None) -> int:
-        """Speak queued notifications once quiet hours end. Returns count."""
+        """Speak queued notifications. Urgent (offline) ones go out as soon
+        as the device is back; the rest wait for quiet hours to end."""
         now = now or self._now()
-        if in_quiet_hours(now, self.cfg.quiet_start_hour, self.cfg.quiet_end_hour):
-            return 0
         session = self.get_session()
-        if session is None or session.closed or not self.queue:
+        if session is None or session.closed:
             return 0
-        pending, self.queue = self.queue, []
+        pending, self.urgent_queue = self.urgent_queue, []
+        if not in_quiet_hours(now, self.cfg.quiet_start_hour, self.cfg.quiet_end_hour):
+            pending += self.queue
+            self.queue = []
         for text in pending:
             await session.speak(text)
-        log.info("flushed %d queued notifications", len(pending))
+        if pending:
+            log.info("flushed %d queued notifications", len(pending))
         return len(pending)
 
     async def queue_worker(self) -> None:

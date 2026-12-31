@@ -10,6 +10,7 @@ from .config import Config
 from .hermes_client import HermesClient
 from .notify import NotifyService, make_notify_handler
 from .persona import load_persona
+from .reminders import ReminderService
 from .session import DeviceSession
 from .stt import make_stt
 from .tts import make_tts
@@ -27,6 +28,14 @@ class BridgeServer:
         self.persona = persona if persona is not None else load_persona(cfg.persona_path)
         self.current_session: DeviceSession | None = None
         self.notify_service = NotifyService(cfg, lambda: self.current_session)
+        # Reminders outlive a device connection: deliver through /notify
+        # semantics, queueing while the device is away.
+        self.reminder_service = ReminderService(self._deliver_reminder)
+
+    async def _deliver_reminder(self, text: str) -> int:
+        status, _ = await self.notify_service.notify(
+            text, urgent=True, queue_if_offline=True)
+        return status
 
     def _authorised(self, ws) -> bool:
         if not self.cfg.device_token:
@@ -42,14 +51,24 @@ class BridgeServer:
             await ws.close(code=4401, reason="unauthorised")
             return
         session = DeviceSession(ws, self.cfg, self.stt, self.tts,
-                                self.hermes, self.persona)
+                                self.hermes, self.persona,
+                                reminders=self.reminder_service)
         self.current_session = session
         log.info("device connected")
+        # Speak anything queued while the device was away (e.g. reminders).
+        asyncio.create_task(self._flush_after_connect())
         try:
             await session.run()
         finally:
             if self.current_session is session:
                 self.current_session = None
+
+    async def _flush_after_connect(self) -> None:
+        await asyncio.sleep(2)      # let the hello handshake finish first
+        try:
+            await self.notify_service.flush_queue()
+        except Exception as exc:
+            log.warning("post-connect queue flush failed: %s", exc)
 
     async def serve_forever(self) -> None:
         ws_server = await websockets.serve(

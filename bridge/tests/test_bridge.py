@@ -22,6 +22,7 @@ from asurada_bridge.hermes_client import HermesClient
 from asurada_bridge.notify import NotifyService, in_quiet_hours
 from asurada_bridge.persona import (daily_session_id, parse_approval,
                                     split_summary_full)
+from asurada_bridge.reminders import Reminder, ReminderService, parse_reminder
 from asurada_bridge.session import DeviceSession
 from asurada_bridge.stt import MockSTT
 from asurada_bridge.tts import MockTTS
@@ -262,6 +263,125 @@ class TestHermesClient(unittest.IsolatedAsyncioTestCase):
         client = HermesClient(Config(), transport=httpx.MockTransport(handler))
         out = await client.ask("hi", "PERSONA", "asurada-2026-12-30")
         self.assertEqual(out, "備援回覆。")
+
+
+def spoken_texts(ws):
+    return [m["text"] for m in ws.json_messages()
+            if m.get("state") == "sentence_start"]
+
+
+def listen_states(ws):
+    return [m.get("state") for m in ws.json_messages() if m["type"] == "listen"]
+
+
+class TestStandbyBehaviour(unittest.IsolatedAsyncioTestCase):
+    async def test_reply_returns_to_standby_by_default(self):
+        ws, session = make_session(["路況如何"], FakeHermes())
+        await say(session)
+        await session._process_task
+        self.assertEqual(listen_states(ws), ["stop"])   # no follow-up reopen
+        self.assertFalse(session.listening)
+
+    async def test_follow_up_listen_opt_in(self):
+        cfg = Config()
+        cfg.follow_up_listen = True
+        ws, session = make_session(["路況如何"], FakeHermes(), cfg)
+        await say(session)
+        await session._process_task
+        self.assertEqual(listen_states(ws), ["start"])
+        self.assertTrue(session.listening)
+
+    async def test_empty_stt_is_silent(self):
+        ws, session = make_session([""], FakeHermes())
+        await say(session)
+        await session._process_task
+        self.assertEqual(spoken_texts(ws), [])          # no 「沒聽清楚」
+        self.assertEqual(listen_states(ws), ["stop"])
+
+    async def test_no_speech_timeout_default_5s(self):
+        self.assertEqual(Config().listen_timeout_s, 5.0)
+        cfg = Config()
+        cfg.listen_timeout_s = 0.2
+        ws, session = make_session([], FakeHermes(), cfg)
+        await session.handle_message(json.dumps(
+            {"type": "listen", "state": "start", "mode": "auto"}))
+        session._listen_started -= 1        # pretend the window elapsed
+        codec = OpusCodec()
+        for frame in codec.encode_pcm(b"\x00\x00" * 16000):
+            await session.handle_message(frame)
+        self.assertFalse(session.listening)
+        self.assertEqual(listen_states(ws), ["stop"])
+        self.assertEqual(spoken_texts(ws), [])
+
+
+class TestReminders(unittest.IsolatedAsyncioTestCase):
+    def test_parse_relative_reminders(self):
+        cases = {
+            "幫我設定一個10分鐘的提醒": (600, ""),
+            "10分鐘後提醒我喝水": (600, "喝水"),
+            "提醒我半小時後關火": (1800, "關火"),
+            "一個半小時後提醒我開會": (5400, "開會"),
+            "三分鐘後叫我起床": (180, "起床"),
+            "1小時10分鐘後提醒我出門": (4200, "出門"),
+            "帮我设一个十分钟的提醒": (600, ""),
+        }
+        for text, (delay, content) in cases.items():
+            reminder = parse_reminder(text)
+            self.assertIsNotNone(reminder, text)
+            self.assertEqual((reminder.delay_s, reminder.content),
+                             (delay, content), text)
+
+    def test_parse_rejects_complex_or_unrelated(self):
+        for text in ("提醒我明天開會", "每10分鐘提醒我喝水",
+                     "不要10分鐘後提醒我", "今天天氣如何",
+                     "下午3點提醒我開會", "取消10分鐘後的提醒"):
+            self.assertIsNone(parse_reminder(text), text)
+
+    def test_confirmation_and_announcement(self):
+        reminder = parse_reminder("幫我設定一個10分鐘的提醒")
+        self.assertEqual(reminder.confirmation(), "好，10分鐘後提醒你。")
+        reminder = parse_reminder("10分鐘後提醒我喝水")
+        self.assertEqual(reminder.confirmation(), "好，10分鐘後提醒你喝水。")
+        self.assertEqual(reminder.announcement(), "提醒你喝水。")
+
+    async def test_scheduler_fires(self):
+        delivered = []
+
+        async def deliver(text):
+            delivered.append(text)
+            return 200
+
+        service = ReminderService(deliver)
+        await service.schedule(Reminder(delay_s=0.01, content="喝水"))
+        self.assertEqual(delivered, ["提醒你喝水。"])
+        self.assertEqual(service.pending, 0)
+
+    async def test_session_intercepts_reminder(self):
+        hermes = FakeHermes()
+        ws, session = make_session(["幫我設定一個10分鐘的提醒"], hermes)
+        await say(session)
+        await session._process_task
+        self.assertEqual(hermes.calls, [])              # Hermes not involved
+        self.assertEqual(spoken_texts(ws), ["好，10分鐘後提醒你。"])
+        self.assertEqual(session.reminders.pending, 1)
+        for task in list(session.reminders._tasks):
+            task.cancel()
+
+    async def test_offline_reminder_queued_then_spoken(self):
+        cfg = Config()
+        holder = {"session": None}
+        service = NotifyService(cfg, lambda: holder["session"])
+        status, _ = await service.notify(
+            "提醒你喝水。", urgent=True, queue_if_offline=True)
+        self.assertEqual(status, 202)
+        self.assertEqual(service.urgent_queue, ["提醒你喝水。"])
+
+        ws, session = make_session([], FakeHermes(), cfg)
+        holder["session"] = session
+        night = datetime(2026, 12, 30, 23, 30, tzinfo=ZoneInfo("Asia/Taipei"))
+        flushed = await service.flush_queue(now=night)  # urgent ignores quiet
+        self.assertEqual(flushed, 1)
+        self.assertEqual(spoken_texts(ws), ["提醒你喝水。"])
 
 
 if __name__ == "__main__":

@@ -21,19 +21,24 @@ import uuid
 from .audio import FRAME_MS, OpusCodec, pcm_duration_s, pcm_rms
 from .config import Config
 from .persona import daily_session_id, parse_approval, split_summary_full
+from .reminders import ReminderService, parse_reminder
 from .telegram import send_telegram
 
 log = logging.getLogger(__name__)
 
 
 class DeviceSession:
-    def __init__(self, ws, cfg: Config, stt, tts, hermes, persona: str) -> None:
+    def __init__(self, ws, cfg: Config, stt, tts, hermes, persona: str,
+                 reminders: ReminderService | None = None) -> None:
         self.ws = ws
         self.cfg = cfg
         self.stt = stt
         self.tts = tts
         self.hermes = hermes
         self.persona = persona
+        # Server injects a shared service (survives reconnects); the local
+        # fallback just speaks on this session.
+        self.reminders = reminders or ReminderService(self._deliver_reminder)
         self.codec = OpusCodec()
         self.session_id = uuid.uuid4().hex
         self.listening = False
@@ -111,6 +116,24 @@ class DeviceSession:
                                "mode": "auto", "session_id": self.session_id})
         log.info("listen reopened (awaiting speech)")
 
+    async def _deliver_reminder(self, text: str) -> int:
+        await self.speak(text)
+        return 200
+
+    async def _return_to_standby(self) -> None:
+        """Stop listening; wait for the next wake word. Silent by design."""
+        self.listening = False
+        self._pcm = bytearray()
+        await self._send_json({"type": "listen", "state": "stop",
+                               "session_id": self.session_id})
+        log.info("back to standby (awaiting wake word)")
+
+    async def _after_reply(self) -> None:
+        if self.cfg.follow_up_listen:
+            await self._reopen_listen()
+        else:
+            await self._return_to_standby()
+
     async def _wake_ack(self) -> None:
         try:
             await self.speak("收到，請指示。")
@@ -183,14 +206,12 @@ class DeviceSession:
                 self.listening = False
                 self._finish_utterance()
                 return
-        # No speech within the follow-up window -> back to standby.
+        # No speech within the listen window -> silently back to standby.
         if not self._heard_speech and self._listen_started and \
-                time.monotonic() - self._listen_started >= 10:
-            log.info("no speech for 10s (frames=%d peak_rms=%.0f); returning to standby", self._listen_frames, self._peak_rms)
-            self.listening = False
-            self._pcm = bytearray()
-            await self._send_json({"type": "listen", "state": "stop",
-                                   "session_id": self.session_id})
+                time.monotonic() - self._listen_started >= self.cfg.listen_timeout_s:
+            log.info("no speech for %.0fs (frames=%d peak_rms=%.0f); returning to standby",
+                     self.cfg.listen_timeout_s, self._listen_frames, self._peak_rms)
+            await self._return_to_standby()
             return
         if pcm_duration_s(bytes(self._pcm)) >= self.cfg.max_listen_s:
             log.info("max listen duration reached; stopping")
@@ -223,11 +244,13 @@ class DeviceSession:
         except Exception as exc:
             log.exception("STT failed: %s", exc)
             await self.speak("抱歉，我沒聽清楚，再說一次好嗎？")
+            await self._return_to_standby()
             return
         log.info("STT: %s", text)
         if not text:
-            await self.speak("我沒聽清楚，再說一次好嗎？")
-            await self._reopen_listen()
+            # Silence / noise only: never nag, just go back to standby.
+            log.info("empty STT; silently returning to standby")
+            await self._return_to_standby()
             return
         await self._send_json({"type": "stt", "text": text,
                                "session_id": self.session_id})
@@ -237,6 +260,15 @@ class DeviceSession:
             decision = parse_approval(text)
             log.info("approval reply %r -> %s", text, decision)
             self._pending_approval.set_result(bool(decision))
+            return
+
+        # Simple relative-time reminders are scheduled by the bridge itself;
+        # Hermes has no channel back into /notify, so delegating loses them.
+        reminder = parse_reminder(text)
+        if reminder is not None:
+            self.reminders.schedule(reminder)
+            await self.speak(reminder.confirmation())
+            await self._after_reply()
             return
 
         t1 = time.monotonic()
@@ -252,6 +284,7 @@ class DeviceSession:
         except Exception as exc:
             log.exception("Hermes call failed: %s", exc)
             await self.speak("後端連不上，稍後再試。")
+            await self._return_to_standby()
             return
 
         log.info("Hermes took %.1fs", time.monotonic() - t1)
@@ -261,7 +294,7 @@ class DeviceSession:
             await send_telegram(self.cfg, full)
             spoken = spoken + "，全文已傳到 Telegram。"
         await self.speak(spoken)
-        await self._reopen_listen()
+        await self._after_reply()
 
     async def _ask_approval(self, description: str) -> bool:
         """Ask by voice and wait for the next utterance. Timeout = deny."""

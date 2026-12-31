@@ -9,6 +9,13 @@ def _get(name: str, default: str = "") -> str:
     return os.environ.get(name, default).strip()
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    raw = _get(name).lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
 @dataclass
 class Config:
     ws_host: str = "0.0.0.0"
@@ -36,6 +43,8 @@ class Config:
 
     persona_path: str = ""          # default: ../hermes/persona.md relative to bridge/
     approval_timeout_s: float = 10.0
+    listen_timeout_s: float = 5.0   # no speech after wake -> back to standby
+    follow_up_listen: bool = False  # reopen mic after a reply (default: standby)
     silence_stop_s: float = 1.2     # auto end-of-utterance after this much silence
     silence_rms_threshold: int = 180
     max_listen_s: float = 60.0
@@ -68,6 +77,8 @@ class Config:
             "TELEGRAM_ALLOWED_USERS").split(",")[0].strip()
         c.persona_path = _get("PERSONA_PATH")
         c.approval_timeout_s = float(_get("APPROVAL_TIMEOUT_S", str(c.approval_timeout_s)))
+        c.listen_timeout_s = float(_get("LISTEN_TIMEOUT_S", str(c.listen_timeout_s)))
+        c.follow_up_listen = _get_bool("FOLLOW_UP_LISTEN", c.follow_up_listen)
         c.silence_stop_s = float(_get("SILENCE_STOP_S", str(c.silence_stop_s)))
         c.timezone = _get("BRIDGE_TIMEZONE", c.timezone)
         return c
