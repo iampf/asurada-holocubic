@@ -19,7 +19,8 @@ import httpx
 from asurada_bridge.audio import OpusCodec
 from asurada_bridge.config import Config
 from asurada_bridge.hermes_client import HermesClient
-from asurada_bridge.notify import NotifyService, in_quiet_hours
+from asurada_bridge.notify import (NotifyService, in_quiet_hours,
+                                   make_notify_handler)
 from asurada_bridge.persona import (daily_session_id, parse_approval,
                                     split_summary_full)
 from asurada_bridge.reminders import Reminder, ReminderService, parse_reminder
@@ -212,6 +213,41 @@ class TestQuietHours(unittest.IsolatedAsyncioTestCase):
         day = datetime(2026, 12, 31, 9, 0, tzinfo=tz)
         status, _ = await service.notify("白天", urgent=False, now=day)
         self.assertEqual(status, 503)
+
+    async def test_http_notify_queue_if_offline(self):
+        # Hermes pushes reminders over HTTP; with queue_if_offline the
+        # offline device must not lose them (Telegram fallback + replay).
+        cfg = Config()
+        sent = []
+
+        async def fake_telegram(text):
+            sent.append(text)
+            return True
+
+        service = NotifyService(cfg, lambda: None,
+                                telegram_sender=fake_telegram)
+        server = await asyncio.start_server(
+            make_notify_handler(cfg, service), "127.0.0.1", 0)
+        port = next(s.getsockname()[1] for s in server.sockets
+                    if s.family.name == "AF_INET")
+        try:
+            async with httpx.AsyncClient(trust_env=False) as client:
+                resp = await client.post(
+                    f"http://127.0.0.1:{port}/notify",
+                    json={"text": "提醒你喝水。", "urgent": True,
+                          "queue_if_offline": True})
+                self.assertEqual(resp.status_code, 202)
+                self.assertTrue(resp.json()["telegram"])
+                # Without the flag, offline still rejects with 503.
+                resp = await client.post(
+                    f"http://127.0.0.1:{port}/notify",
+                    json={"text": "一般播報", "urgent": True})
+                self.assertEqual(resp.status_code, 503)
+        finally:
+            server.close()
+            await server.wait_closed()
+        self.assertEqual(service.urgent_queue, ["提醒你喝水。"])
+        self.assertEqual(len(sent), 1)
 
 
 class TestHermesClient(unittest.IsolatedAsyncioTestCase):

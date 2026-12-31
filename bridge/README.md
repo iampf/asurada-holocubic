@@ -112,6 +112,9 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 - **主動播報**：`POST /notify`，header `X-Notify-Token`，
   body `{"text": "...", "urgent": false}`。裝置未連線回 503；
   安靜時段非 urgent 回 202 排隊，早上 8 點後裝置在線時補播。
+  Hermes 推送提醒時 body 加 `"urgent": true, "queue_if_offline": true`：
+  裝置離線（待命約 20 秒就斷線，提醒到時幾乎必然離線）改回 202，
+  同時送 Telegram 保底並排隊，下次喚醒重連後補播，不會遺失。
 - **Hermes fallback**：`/v1/runs` 不可用時自動改走
   `/v1/chat/completions`（帶 `X-Hermes-Session-Id`）；fallback 路徑
   沒有 approval 事件，工具批准只在 runs 路徑有效。

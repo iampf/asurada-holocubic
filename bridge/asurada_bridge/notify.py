@@ -143,7 +143,8 @@ def make_notify_handler(cfg: Config, service: NotifyService):
                     except json.JSONDecodeError:
                         data = {}
                     status, payload = await service.notify(
-                        data.get("text", ""), bool(data.get("urgent", False)))
+                        data.get("text", ""), bool(data.get("urgent", False)),
+                        queue_if_offline=bool(data.get("queue_if_offline", False)))
             else:
                 status, payload = 404, {"error": "not found"}
         except Exception as exc:
