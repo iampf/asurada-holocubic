@@ -18,13 +18,33 @@ TTS at any moment and the device speaks immediately, without a wake word:
 3. TTS that arrives while IDLE (a pushed reminder) is flagged; when it ends
    the app returns straight to IDLE instead of LISTENING, so the mic never
    opens after a reminder.
+4. playback_session.lua wraps the protocol tts_start callback and silently
+   drops TTS unless the state is LISTENING/SPEAKING (accept flag stays
+   false, native audio frames are discarded) -- while sentence_start still
+   shows the subtitle. That made resident reminders show text with no
+   sound. Its gate is widened to also accept IDLE; the runtime handler
+   then moves IDLE -> SPEAKING (allowed by state.lua), audio switches
+   wake -> speak for playback, and tts_stop drains back to IDLE/wake.
 
 Usage: resident_patch.py <runtime.lua> [output.lua]
-The official file is not redistributed in this repo; run this on a copy taken
-from the device / official app package. Re-run after every official app
-update (updates overwrite runtime.lua).
+       resident_patch.py <playback_session.lua> [output.lua]
+       resident_patch.py <app-dir>   (patches both files in place)
+The official files are not redistributed in this repo; run this on copies
+taken from the device / official app package. Re-run after every official
+app update (updates overwrite both files).
 """
+import os
 import sys
+
+PLAYBACK_PATCHES = [
+    # 4. accept pushed TTS from IDLE standby (subtitle-but-no-sound fix)
+    (
+        '    if runtime.state.state~="listening" and runtime.state.state~="speaking" then return end',
+        '    -- asurada resident patch: accept pushed TTS from IDLE standby;\n'
+        '    -- without this the gate drops the audio (subtitle only, no sound)\n'
+        '    if runtime.state.state~="listening" and runtime.state.state~="speaking" and runtime.state.state~="idle" then return end',
+    ),
+]
 
 PATCHES = [
     # 1. resident state fields
@@ -99,23 +119,38 @@ PATCHES = [
 ]
 
 
+def patch_file(path: str, out: str) -> int:
+    patches = (PLAYBACK_PATCHES
+               if os.path.basename(path) == "playback_session.lua"
+               else PATCHES)
+    src = open(path, encoding="utf-8").read()
+    if "asurada resident patch" in src:
+        print(f"already patched: {path}")
+        return 0
+    for old, new in patches:
+        if src.count(old) != 1:
+            print(f"patch anchor not found exactly once in {path}:\n"
+                  f"{old[:120]}...")
+            return 1
+        src = src.replace(old, new)
+    open(out, "w", encoding="utf-8").write(src)
+    print(f"patched -> {out}")
+    return 0
+
+
 def main() -> int:
     if len(sys.argv) < 2:
         print(__doc__)
         return 2
-    src = open(sys.argv[1], encoding="utf-8").read()
-    if "asurada resident patch" in src:
-        print("already patched")
-        return 0
-    for old, new in PATCHES:
-        if src.count(old) != 1:
-            print(f"patch anchor not found exactly once:\n{old[:120]}...")
-            return 1
-        src = src.replace(old, new)
-    out = sys.argv[2] if len(sys.argv) > 2 else sys.argv[1]
-    open(out, "w", encoding="utf-8").write(src)
-    print(f"patched -> {out}")
-    return 0
+    target = sys.argv[1]
+    if os.path.isdir(target):
+        rc = 0
+        for name in ("runtime.lua", "playback_session.lua"):
+            rc |= patch_file(os.path.join(target, name),
+                             os.path.join(target, name))
+        return rc
+    out = sys.argv[2] if len(sys.argv) > 2 else target
+    return patch_file(target, out)
 
 
 if __name__ == "__main__":
