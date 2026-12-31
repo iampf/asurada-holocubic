@@ -343,6 +343,10 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         reminder = parse_reminder("10分鐘後提醒我喝水")
         self.assertEqual(reminder.confirmation(), "好，10分鐘後提醒你喝水。")
         self.assertEqual(reminder.announcement(), "提醒你喝水。")
+        # Scaffolding leftover must not become "提醒你的提醒".
+        reminder = parse_reminder("10分鐘後提醒你的提醒")
+        self.assertEqual(reminder.content, "")
+        self.assertEqual(reminder.announcement(), "你設定的10分鐘提醒時間到了。")
 
     async def test_scheduler_fires(self):
         delivered = []
@@ -370,11 +374,22 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
     async def test_offline_reminder_queued_then_spoken(self):
         cfg = Config()
         holder = {"session": None}
-        service = NotifyService(cfg, lambda: holder["session"])
-        status, _ = await service.notify(
+        sent = []
+
+        async def fake_telegram(text):
+            sent.append(text)
+            return True
+
+        service = NotifyService(cfg, lambda: holder["session"],
+                                telegram_sender=fake_telegram)
+        status, payload = await service.notify(
             "提醒你喝水。", urgent=True, queue_if_offline=True)
         self.assertEqual(status, 202)
         self.assertEqual(service.urgent_queue, ["提醒你喝水。"])
+        # Device idle-disconnects in standby, so Telegram is the guarantee.
+        self.assertTrue(payload["telegram"])
+        self.assertEqual(len(sent), 1)
+        self.assertIn("提醒你喝水", sent[0])
 
         ws, session = make_session([], FakeHermes(), cfg)
         holder["session"] = session

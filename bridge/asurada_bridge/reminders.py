@@ -121,6 +121,10 @@ def parse_reminder(text: str) -> Reminder | None:
     content = re.sub(r"^[，,、\s]*(?:後|后|之後|之后|以後|以后)[，,、\s]*", "", content.strip())
     content = re.sub(r"[。！？!?，,、\s]+$", "", content.strip())
     content = re.sub(r"^(?:要|記得|记得|一下)[，,、\s]*", "", content)
+    # STT scaffolding leftovers like "你的提醒" -> empty content, so the
+    # announcement falls back to "你設定的X提醒時間到了" instead of the
+    # nonsensical "提醒你的提醒".
+    content = re.sub(r"^(?:你的|你的|你|我)?\s*(?:提醒|鬧鐘|闹钟)$", "", content)
     return Reminder(delay_s=delay_s, content=content)
 
 

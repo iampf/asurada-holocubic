@@ -8,6 +8,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .config import Config
+from .telegram import send_telegram
 
 log = logging.getLogger(__name__)
 
@@ -23,9 +24,12 @@ def in_quiet_hours(now: datetime, start_hour: int = 23, end_hour: int = 8) -> bo
 class NotifyService:
     """Decides whether a notification is spoken now, queued, or rejected."""
 
-    def __init__(self, cfg: Config, get_session) -> None:
+    def __init__(self, cfg: Config, get_session, telegram_sender=None) -> None:
         self.cfg = cfg
         self.get_session = get_session      # () -> DeviceSession | None
+        # Injectable for tests; defaults to the real Bot API sender.
+        self.telegram_sender = telegram_sender or (
+            lambda text: send_telegram(cfg, text))
         self.queue: list[str] = []          # quiet-hours queue
         self.urgent_queue: list[str] = []   # offline queue, spoken on reconnect
 
@@ -51,7 +55,16 @@ class NotifyService:
                 # when the device reconnects (queue_worker flushes).
                 (self.urgent_queue if urgent else self.queue).append(text)
                 log.info("notify queued (device offline): %s", text)
-                return 202, {"status": "queued", "reason": "device_offline"}
+                # The official app closes its WebSocket after ~20s idle in
+                # standby (session_idle_timeout_sec, max 60), so a reminder
+                # firing minutes later almost always finds the device
+                # offline. Telegram is the guaranteed delivery; the queued
+                # copy is still spoken when the device reconnects.
+                sent = await self.telegram_sender(
+                    f"⏰ 阿斯拉提醒：{text}（裝置目前離線，重連後會再播一次）")
+                log.info("notify telegram fallback sent=%s: %s", sent, text)
+                return 202, {"status": "queued", "reason": "device_offline",
+                             "telegram": bool(sent)}
             log.info("notify rejected, no device connected: %s", text)
             return 503, {"error": "device not connected"}
         await session.speak(text)
