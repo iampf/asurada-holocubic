@@ -76,8 +76,10 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 | `TTS_BACKEND` | `edge` | `edge` 或 `mock` |
 | `TTS_VOICE` | `zh-TW-YunJheNeural` | edge-tts 備援聲音 |
 | `PIPER_VOICE` | `zh_CN-chaowen-medium` | 本機 Piper 聲音（chaowen 男聲；`zh_CN-huayan-medium` 為原女聲） |
-| `TTS_PITCH_SEMITONES` | `-2` | 音高調整半音（負數更低沉，0 原聲） |
-| `TTS_ROBOT` | `0.5` | 機械感強度 0–1（0 關閉） |
+| `TTS_PITCH_SEMITONES` | `-1.5` | 音高調整半音（負數更低沉，0 原聲） |
+| `TTS_ROBOT` | `0.35` | 機械感強度 0–1（0 關閉） |
+| `TTS_SPEED` | `0.95` | 語速（<1 較沉穩緩慢，1 原速） |
+| `TTS_ECHO` | `0.25` | 駕駛艙共鳴/電子空間感 0–1（0 關閉） |
 | `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID` | （空=跳過） | 長答案全文送 Telegram |
 | `PERSONA_PATH` | `../hermes/persona.md` | 阿斯拉人格稿，讀不到用內建預設 |
 | `APPROVAL_TIMEOUT_S` | `10` | 口頭批准等待秒數，逾時自動拒絕 |

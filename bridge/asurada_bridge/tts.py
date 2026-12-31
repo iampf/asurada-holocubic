@@ -135,11 +135,13 @@ class ChainTTS:
             log.warning("piper tts failed (%s); falling back to edge", exc)
             pcm = await asyncio.wait_for(self.edge.synthesize(text), timeout=10)
         # Deep + slightly mechanical Asurada voice (tunable, 0 = off).
-        if self.cfg.tts_pitch_semitones or self.cfg.tts_robot:
+        if (self.cfg.tts_pitch_semitones or self.cfg.tts_robot
+                or self.cfg.tts_speed != 1.0 or self.cfg.tts_echo):
             from .voicefx import apply_voice_fx
             pcm = await asyncio.to_thread(
                 apply_voice_fx, pcm, SAMPLE_RATE,
-                self.cfg.tts_pitch_semitones, self.cfg.tts_robot)
+                self.cfg.tts_pitch_semitones, self.cfg.tts_robot,
+                self.cfg.tts_speed, self.cfg.tts_echo)
         return pcm
 
 

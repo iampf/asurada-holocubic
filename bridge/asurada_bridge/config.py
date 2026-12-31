@@ -38,8 +38,10 @@ class Config:
     tts_backend: str = "edge"       # edge | mock
     tts_voice: str = "zh-TW-YunJheNeural"   # Edge fallback voice
     piper_voice: str = "zh_CN-chaowen-medium"  # local Piper voice (male)
-    tts_pitch_semitones: float = -2.0   # negative = deeper; 0 = original
-    tts_robot: float = 0.5              # mechanical colour 0..1; 0 = off
+    tts_pitch_semitones: float = -1.5   # negative = deeper; 0 = original
+    tts_robot: float = 0.35             # mechanical colour 0..1; 0 = off
+    tts_speed: float = 0.95             # <1 slower/measured; 1 = original
+    tts_echo: float = 0.25              # cockpit resonance 0..1; 0 = off
 
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
@@ -78,6 +80,8 @@ class Config:
         c.tts_pitch_semitones = float(_get(
             "TTS_PITCH_SEMITONES", str(c.tts_pitch_semitones)))
         c.tts_robot = float(_get("TTS_ROBOT", str(c.tts_robot)))
+        c.tts_speed = float(_get("TTS_SPEED", str(c.tts_speed)))
+        c.tts_echo = float(_get("TTS_ECHO", str(c.tts_echo)))
         c.telegram_bot_token = _get("TELEGRAM_BOT_TOKEN")
         # Reuse Hermes' .env: private-chat id equals the allowed user id.
         c.telegram_chat_id = _get("TELEGRAM_CHAT_ID") or _get(

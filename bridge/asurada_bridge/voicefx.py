@@ -97,12 +97,41 @@ def robotize(x: np.ndarray, rate: int, strength: float) -> np.ndarray:
     return y.astype(np.float32)
 
 
+def cockpit_echo(x: np.ndarray, rate: int, amount: float) -> np.ndarray:
+    """Short multi-tap echo: enclosed-cockpit / speaker resonance.
+
+    amount 0..1; ~0.2 gives the slight electronic spaciousness of a
+    vehicle navigation voice without smearing articulation.
+    """
+    a = float(np.clip(amount, 0.0, 1.0))
+    if a <= 0.01 or len(x) == 0:
+        return x
+    y = x.copy()
+    for delay_s, gain in ((0.09, 0.35), (0.17, 0.18), (0.26, 0.08)):
+        d = max(1, int(rate * delay_s))
+        tap = np.zeros_like(x)
+        tap[d:] = x[:-d]
+        y = y + a * gain * tap
+    peak = np.max(np.abs(y)) or 1.0
+    if peak > 0.98:
+        y = y * (0.98 / peak)
+    return y.astype(np.float32)
+
+
 def apply_voice_fx(pcm_s16: bytes, rate: int, semitones: float,
-                   robot: float) -> bytes:
-    """Apply pitch/robot effects to s16le PCM, return s16le PCM."""
-    if abs(semitones) < 0.01 and robot <= 0.01:
+                   robot: float, speed: float = 1.0,
+                   echo: float = 0.0) -> bytes:
+    """Apply pitch/robot/speed/echo effects to s16le PCM.
+
+    speed <1 = slower, measured delivery (0.92 ≈ calm navigation voice).
+    """
+    if (abs(semitones) < 0.01 and robot <= 0.01
+            and abs(speed - 1.0) < 0.01 and echo <= 0.01):
         return pcm_s16
     x = np.frombuffer(pcm_s16, dtype=np.int16).astype(np.float32) / 32768.0
     x = pitch_shift(x, semitones)
+    if abs(speed - 1.0) >= 0.01:
+        x = _wsola(x, 1.0 / max(0.5, min(1.5, speed)))
     x = robotize(x, rate, robot)
+    x = cockpit_echo(x, rate, echo)
     return (np.clip(x, -1, 1) * 32767).astype(np.int16).tobytes()
