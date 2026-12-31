@@ -59,11 +59,24 @@ class EdgeTTS:
 
 
 class PiperTTS:
-    """Local Piper TTS (zh_CN huayan). Voice auto-downloads to /cache."""
+    """Local Piper TTS. Voice (PIPER_VOICE) auto-downloads to /cache.
 
-    VOICE = "zh_CN-huayan-medium"
-    BASE = ("https://huggingface.co/rhasspy/piper-voices/resolve/main/"
-            "zh/zh_CN/huayan/medium/")
+    Default zh_CN-chaowen-medium is Piper's Mandarin male voice
+    (huayan/xiao_ya are female). Set PIPER_VOICE=zh_CN-huayan-medium
+    to go back to the previous female voice.
+    """
+
+    @property
+    def VOICE(self) -> str:
+        return self.cfg.piper_voice
+
+    @property
+    def BASE(self) -> str:
+        # zh_CN-chaowen-medium -> zh/zh_CN/chaowen/medium/
+        locale, name, quality = self.VOICE.split("-", 2)
+        lang = locale.split("_")[0]
+        return ("https://huggingface.co/rhasspy/piper-voices/resolve/main/"
+                f"{lang}/{locale}/{name}/{quality}/")
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
@@ -117,10 +130,17 @@ class ChainTTS:
 
     async def synthesize(self, text: str) -> bytes:
         try:
-            return await asyncio.wait_for(self.piper.synthesize(text), timeout=30)
+            pcm = await asyncio.wait_for(self.piper.synthesize(text), timeout=30)
         except Exception as exc:
             log.warning("piper tts failed (%s); falling back to edge", exc)
-        return await asyncio.wait_for(self.edge.synthesize(text), timeout=10)
+            pcm = await asyncio.wait_for(self.edge.synthesize(text), timeout=10)
+        # Deep + slightly mechanical Asurada voice (tunable, 0 = off).
+        if self.cfg.tts_pitch_semitones or self.cfg.tts_robot:
+            from .voicefx import apply_voice_fx
+            pcm = await asyncio.to_thread(
+                apply_voice_fx, pcm, SAMPLE_RATE,
+                self.cfg.tts_pitch_semitones, self.cfg.tts_robot)
+        return pcm
 
 
 def make_tts(cfg: Config):

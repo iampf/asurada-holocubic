@@ -480,5 +480,28 @@ class TestReminders(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(spoken_texts(ws), ["提醒你喝水。"])
 
 
+class TestVoiceFx(unittest.TestCase):
+    def test_pitch_and_robot_keep_duration(self):
+        import numpy as np
+        from asurada_bridge.voicefx import apply_voice_fx
+        rate = 16000
+        t = np.arange(rate) / rate
+        pcm = (np.sin(2 * np.pi * 180 * t) * 12000).astype(np.int16).tobytes()
+        out = apply_voice_fx(pcm, rate, -2.0, 0.5)
+        self.assertAlmostEqual(len(out), len(pcm), delta=rate // 10)
+        self.assertNotEqual(out, pcm)
+
+    def test_fx_off_is_passthrough(self):
+        from asurada_bridge.voicefx import apply_voice_fx
+        pcm = b"\x01\x00" * 1000
+        self.assertEqual(apply_voice_fx(pcm, 16000, 0.0, 0.0), pcm)
+
+    def test_piper_voice_url(self):
+        from asurada_bridge.tts import PiperTTS
+        cfg = Config()
+        self.assertEqual(cfg.piper_voice, "zh_CN-chaowen-medium")
+        self.assertIn("zh/zh_CN/chaowen/medium/", PiperTTS(cfg).BASE)
+
+
 if __name__ == "__main__":
     unittest.main()
