@@ -143,7 +143,7 @@ class ChainTTS:
     edge: Microsoft cloud zh-TW male first (text leaves the LAN),
         local zh_CN Piper as fallback.
     Auto pitch depends on the engine that actually spoke: the TW
-    base voice is female (~-6 semitones to reach a deep male
+    base voice is female (~-4 semitones to reach a younger male
     register); chaowen/Edge are already male (~-1.5).
     """
 
@@ -159,7 +159,7 @@ class ChainTTS:
         elif cfg.tts_backend == "piper":
             self.engines = [("piper", cn, -1.5, 30)]
         else:  # piper-tw and anything unknown
-            self.engines = [("piper-tw", tw, -6.0, 30),
+            self.engines = [("piper-tw", tw, -4.0, 30),
                             ("piper", cn, -1.5, 30)]
         if cfg.tts_backend != "edge" and cfg.tts_edge_fallback:
             self.engines.append(("edge", edge, -1.5, 10))

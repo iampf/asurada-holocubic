@@ -77,7 +77,7 @@ Opus 需要系統 libopus：Debian/Ubuntu `apt install libopus0`（Dockerfile �
 | `TTS_VOICE` | `zh-TW-YunJheNeural` | Edge 雲端聲音（zh-TW 男聲） |
 | `TTS_EDGE_FALLBACK` | `false` | 本機 TTS 失敗時是否允許改用雲端 Edge（文字上雲） |
 | `PIPER_VOICE` | `zh_CN-chaowen-medium` | 本機 Piper 聲音（chaowen 男聲；`zh_CN-huayan-medium` 為原女聲） |
-| `TTS_PITCH_SEMITONES` | （自動） | 音高半音；不設時依引擎自動（piper-tw 女聲底 -6 轉低沉男聲，chaowen/Edge -1.5），設值強制覆寫，0 原聲 |
+| `TTS_PITCH_SEMITONES` | （自動） | 音高半音；不設時依引擎自動（piper-tw 女聲底 -4 轉年輕男聲，chaowen/Edge -1.5），設值強制覆寫，0 原聲 |
 | `TTS_ROBOT` | `0.35` | 機械感強度 0–1（0 關閉） |
 | `TTS_SPEED` | `0.95` | 語速（<1 較沉穩緩慢，1 原速） |
 | `TTS_ECHO` | `0.25` | 駕駛艙共鳴/電子空間感 0–1（0 關閉） |
