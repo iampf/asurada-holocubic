@@ -89,8 +89,12 @@ if [ "$MODE" = "multinet" ]; then
   cp "$SR/_MODEL_INFO_" "$SR/mn7_index" "$SR/mn7_data" "$SR/vocab" deploy-multinet/wake/mn7_cn/
   # MultiNet7 create() builds its initial FST from <root>/fst/commands_cn.txt
   # (esp-sr layout multinet_model/{mn7_cn,fst/}) and crashes without it.
-  # Format: "<id>,<pinyin phrase>" per line. Keep in sync with WAKE_PHRASE
+  # Format: "<id>,<pinyin phrase>" per line. Keep in sync with WAKE_PHRASE/
+  # WAKE_PHRASE_ALT1/ALT2
   # in scripts/multinet_patch.py; runtime alloc/add/update re-asserts it.
-  printf '1,hei a si la\n' > deploy-multinet/wake/fst/commands_cn.txt
+  printf '1,hei a si la\n2,hai a si la\n3,a si la\n' > deploy-multinet/wake/fst/commands_cn.txt
+  # Optional sensitivity override read by the module at init (percent 1-99);
+  # user can edit this file on SD and restart the app, no wake.so swap.
+  printf '10\n' > deploy-multinet/wake/threshold.txt
   echo "Deploy package: $PWD/deploy-multinet (see docs/wakeword-multinet.md)"
 fi

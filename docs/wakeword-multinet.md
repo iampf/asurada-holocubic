@@ -22,19 +22,20 @@ capture_stop/selftest/info），官方 App 其餘部分不動。官方 Lua 傳�
 
 MultiNet7 中文命令是無聲調拼音、空格分隔（見 esp-sr
 `model/multinet_model/fst/commands_cn.txt` 範例格式），所以寫
-`hei a si la`，不要加聲調數字。備選（辨識不佳時改
-`scripts/multinet_patch.py` 的 WAKE_PHRASE 或 start 的 phrase 參數）：
+`hei a si la`，不要加聲調數字。F 包起三條同時啟用（id 1/2/3，commands_cn.txt 與執行期 add 同步）：
 
+- `hei a si la`（Hey 阿斯拉）
 - `hai a si la`（唸「嗨阿斯拉」）
 - `a si la`（只唸阿斯拉，三音節，誤喚醒風險較高）
 
 ## 門檻
 
-`set_det_threshold` 預設 20%（小智自訂喚醒詞的預設值；越低越靈敏、
-越容易誤喚醒）。調整方式：改 `wake_module.c` 的
-`WAKE_DET_THRESHOLD_PCT` 重編，或 Lua `wake.start({threshold=15})`
-（官方 audio.lua 目前不傳此欄位）。實測建議：先 20，喊不醒降到
-10–15，誤喚醒升到 30–40。偵測逾時 6 秒（WAKE_MN_DURATION_MS），
+`set_det_threshold` 預設 10%（F 包起；E 包 20% 要喊幾次才醒。越低越靈敏、
+越容易誤喚醒）。調整方式：改 SD 上 `wake/threshold.txt`（整數百分比
+1–99）再重開 App，不用換 wake.so；或改 `WAKE_DET_THRESHOLD_PCT` 重編，
+或 Lua `wake.start({threshold=15})`（官方 audio.lua 目前不傳此欄位，
+且 threshold.txt 存在時以檔案為準）。實測建議：誤喚醒升到 15–20，
+喊不醒降到 5–8。偵測逾時 6 秒（WAKE_MN_DURATION_MS），
 逾時自動 clean 重新聆聽。
 
 ## 部署（使用者執行）
@@ -52,7 +53,7 @@ deploy-multinet/
 ```
 
 `wake/fst/commands_cn.txt` 必放（見下方 C 包 log 根因）：MultiNet7
-`create()` 讀它建初始 FST，內容一行 `1,hei a si la`
+`create()` 讀它建初始 FST，內容三行 `1,hei a si la` / `2,hai a si la` / `3,a si la`
 （格式 `<id>,<拼音命令>`，esp-sr `model/multinet_model/fst/` 佈局），
 由 `scripts/build-wake.sh` 產生，須與 patch 的 WAKE_PHRASE 同步。
 
@@ -270,3 +271,40 @@ true、l_capture_start entry/already running 的 SD log，追 Lua 契約
 E 包 `wakeword/test-e-multinet.zip`。待真機驗證：預期 log 走到
 phrase ready → l_start return true → capture task start →
 first detect，之後喊「Hey 阿斯拉」測喚醒率/誤喚醒。
+
+### E 包真機結果與 F 包靈敏度調整 (2026-12-31)
+
+E 包真機驗證通過：喊「Hey 阿斯拉」成功喚醒（2026-12-31 09:59
+使用者確認），但門檻 20% 要喊幾次才醒。同日主動播報 `/notify`
+驗證可跑通（裝置連線時 POST 回應並出聲；裝置未連橋接時回
+`{"error":"device not connected"}`，先喚醒一次確認連線再測）。
+
+F 包（0.5.5-multinet-sensitivity）調整：
+
+- 門檻預設 20% → **10%**（小智自訂喚醒常見下限附近；越低越靈敏）。
+- 命令詞三條同步（`commands_cn.txt` 與執行期 add）：
+  `1,hei a si la` / `2,hai a si la` / `3,a si la`。備選詞提高命中
+  （唸「嗨」或省略前綴也可醒），代價是誤喚醒風險上升，尤其
+  `a si la` 只有三音節，日常對話提到「阿斯拉」就可能觸發；
+  命中 log 會印 command_id，可據此判斷是否要拿掉 id 3。
+- **SD 設定檔調門檻**：模組 init 時讀 `<root>/threshold.txt`
+  （部署位置 `/sd/apps/xiaozhi/wake/threshold.txt`，內容一個整數
+  百分比 1–99，F 包附預設 `10`）。之後調靈敏度只改此檔再重開
+  App，不用換 wake.so；檔案不存在/內容無效時用編譯預設 10，
+  log 印 `no threshold.txt` / `threshold.txt invalid` /
+  `threshold.txt -> threshold=N`。
+- SD log 保留並新增：phrase ready 印實際門檻與三條命令詞；
+  每次命中印 `WAKE HIT command_id=N num= prob= threshold= string=`
+  （get_results 取第一候選）。
+- 產物 wake.so 255,368 bytes，SHA256
+  `507d3ddf3cba7a81b0ad71928b34b760e70106902b30340ab1f640ca2006ba59`，
+  四 ABI export 不變、無未定義符號、823 條 relocation 全 relative。
+- F 包 `wakeword/test-f-multinet.zip`（2,277,240 bytes，含 wake.so +
+  wake/mn7_cn 四檔 + wake/fst/commands_cn.txt（三行，必須重放）+
+  wake/threshold.txt + README）。部署：刪舊 mn-debug.log →
+  wake.so 蓋 `/sd/apps/xiaozhi/wake.so`、commands_cn.txt 蓋
+  `/sd/apps/xiaozhi/wake/fst/`、threshold.txt 放
+  `/sd/apps/xiaozhi/wake/`（mn7_cn 已在可不重放）→ 重開 App
+  分別喊「Hey 阿斯拉」「嗨阿斯拉」「阿斯拉」測命中率，並留意
+  日常對話誤喚醒。誤喚醒多就把 threshold.txt 改 15–20；
+  仍喊不醒改 5–8。待真機驗證。
