@@ -134,21 +134,106 @@ class PiperTTS:
         return out
 
 
-class ChainTTS:
-    """TTS engine chain selected by TTS_BACKEND, voicefx applied after.
+class LuroufanTTS:
+    """luroufan-tts boy voice via a persistent Node WASM sidecar.
 
-    piper-tw (default): local Taiwanese-accent Piper, then local
-        zh_CN Piper. No cloud unless TTS_EDGE_FALLBACK=true.
-    piper: local zh_CN Piper only (+ optional Edge fallback).
-    edge: Microsoft cloud zh-TW male first (text leaves the LAN),
-        local zh_CN Piper as fallback.
-    Auto pitch depends on the engine that actually spoke: the TW
-    base voice is female (~-4 semitones to reach a younger male
-    register); chaowen/Edge are already male (~-1.5).
+    Taiwan-accent, naturally deep male (F0 ~104 Hz), ~9 MiB of assets
+    baked into the image at build time (bridge/luroufan/). Output WAV
+    is 24 kHz; resampled to 16 kHz with ffmpeg like the other engines.
+    The sidecar is spawned lazily and restarted once on failure.
     """
 
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
+        self._proc: asyncio.subprocess.Process | None = None
+        self._lock = asyncio.Lock()
+
+    async def _start(self) -> asyncio.subprocess.Process:
+        import json as _json
+        import os
+        script = os.path.join(self.cfg.luroufan_dir, "synth.mjs")
+        proc = await asyncio.create_subprocess_exec(
+            self.cfg.luroufan_node, script,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            limit=32 * 1024 * 1024)  # base64 WAV lines exceed 64 KiB
+        line = await asyncio.wait_for(proc.stdout.readline(), timeout=30)
+        if not line or not _json.loads(line).get("ready"):
+            err = b""
+            if proc.stderr:
+                try:
+                    err = await asyncio.wait_for(proc.stderr.read(500), 1)
+                except Exception:
+                    pass
+            proc.kill()
+            raise RuntimeError(
+                f"luroufan sidecar failed to start: {err!r}")
+        log.info("luroufan sidecar ready")
+        return proc
+
+    async def _synth_wav(self, text: str) -> bytes:
+        import base64
+        import json as _json
+        async with self._lock:
+            for attempt in (1, 2):
+                try:
+                    if self._proc is None or self._proc.returncode is not None:
+                        self._proc = await self._start()
+                    self._proc.stdin.write(
+                        (_json.dumps({"text": text}) + "\n").encode())
+                    await self._proc.stdin.drain()
+                    line = await self._proc.stdout.readline()
+                    if not line:
+                        raise RuntimeError("luroufan sidecar closed stdout")
+                    resp = _json.loads(line)
+                    if resp.get("error"):
+                        raise RuntimeError(f"luroufan: {resp['error']}")
+                    return base64.b64decode(resp["wav_b64"])
+                except Exception:
+                    if self._proc is not None:
+                        try:
+                            self._proc.kill()
+                        except Exception:
+                            pass
+                        self._proc = None
+                    if attempt == 2:
+                        raise
+            raise RuntimeError("unreachable")
+
+    async def synthesize(self, text: str) -> bytes:
+        wav = await self._synth_wav(text)
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", "-i", "pipe:0",
+            "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "pipe:1",
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE)
+        out, err = await proc.communicate(wav)
+        if proc.returncode != 0 or not out:
+            raise RuntimeError(
+                f"ffmpeg resample failed: {err.decode(errors='replace')[:200]}")
+        return out
+
+
+class ChainTTS:
+    """TTS engine chain selected by TTS_BACKEND, voicefx applied after.
+
+    luroufan (default): local Taiwan-accent deep male (luroufan-tts
+        boy voice), then Taiwanese Piper, then zh_CN Piper. No cloud
+        unless TTS_EDGE_FALLBACK=true.
+    piper-tw: local Taiwanese-accent Piper, then local zh_CN Piper.
+    piper: local zh_CN Piper only (+ optional Edge fallback).
+    edge: Microsoft cloud zh-TW male first (text leaves the LAN),
+        local zh_CN Piper as fallback.
+    Auto pitch depends on the engine that actually spoke: luroufan is
+    already deep (0); the TW Piper base voice is female (~-4
+    semitones to reach a younger male register); chaowen/Edge are
+    already male (~-1.5). Robot/echo/speed voicefx apply to all.
+    """
+
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        luroufan = LuroufanTTS(cfg)
         tw = PiperTTS(cfg, voice=TW_PIPER_VOICE, base=TW_PIPER_BASE)
         cn = PiperTTS(cfg)
         edge = EdgeTTS(cfg)
@@ -158,8 +243,12 @@ class ChainTTS:
                             ("piper", cn, -1.5, 30)]
         elif cfg.tts_backend == "piper":
             self.engines = [("piper", cn, -1.5, 30)]
-        else:  # piper-tw and anything unknown
+        elif cfg.tts_backend == "piper-tw":
             self.engines = [("piper-tw", tw, -4.0, 30),
+                            ("piper", cn, -1.5, 30)]
+        else:  # luroufan and anything unknown
+            self.engines = [("luroufan", luroufan, 0.0, 15),
+                            ("piper-tw", tw, -4.0, 30),
                             ("piper", cn, -1.5, 30)]
         if cfg.tts_backend != "edge" and cfg.tts_edge_fallback:
             self.engines.append(("edge", edge, -1.5, 10))

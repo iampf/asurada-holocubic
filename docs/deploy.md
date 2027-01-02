@@ -20,6 +20,10 @@ API_SERVER_HOST=0.0.0.0
    Telegram bot token 與 chat id、notify token。
 3. 把 `hermes/compose-snippet.yml` 的 service 併入 compose，`docker compose up -d asurada-bridge`。
 4. 看 log 確認橋接啟動、Whisper 模型載入完成。
+5. TTS 預設 `luroufan`（台灣腔低沉男聲+機械感）：image 建置時會下載
+   pin 版資產約 9MiB（需建置當下可連外網，之後全程本機合成）；
+   舊 `.env` 若有 `TTS_BACKEND=piper-tw` 或 `TTS_PITCH_SEMITONES`
+   覆寫要拿掉。luroufan 失敗會自動 fallback Piper 台灣腔。
 
 ## 3. HoloCubic 裝置端
 

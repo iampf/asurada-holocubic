@@ -1,0 +1,39 @@
+luroufan-tts v2 (pure chibi-tts / chibi-runtime rewrite with Taiwan-native luroufan-yomi frontend)
+Copyright 2026 Jakevin and contributors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Upstream and third-party notices:
+
+1. Acoustic network, source-filter vocoder, Rust inference runtime, and wire format:
+   - simulacra-inc/chibi-tts (MIT / Apache License 2.0)
+     https://github.com/simulacra-inc/chibi-tts
+     chibi-tts began from tiny-voca by Muhammed Nazeem (n4ze3m)
+     (Apache License 2.0)
+     https://github.com/n4ze3m/tiny-voca
+   - simulacra-inc/chibi-runtime (MIT / Apache License 2.0)
+     https://github.com/simulacra-inc/chibi-runtime
+   - kevinzhow/chibi_tts_flutter (Apache License 2.0; Rust chibi-tts crate baseline)
+     https://github.com/kevinzhow/chibi_tts_flutter
+
+2. Conceptual credit (no code, frontend, or weights bundled in v2):
+   - kevinzhow/mili-tts (Apache License 2.0)
+     https://github.com/kevinzhow/mili-tts
+     Inspired the Mandarin 72-symbol phonetic layout (`zh-l1-1`) and Chinese TTS design.
+
+3. Open training corpora and alignment tools:
+   - JacobLinCool/common_voice_25_zh-TW_taiwan_accent (CC0-1.0)
+     https://huggingface.co/datasets/JacobLinCool/common_voice_25_zh-TW_taiwan_accent
+     Single-speaker clean Taiwan Mandarin speech used to train `luroufan_girl` v2 from scratch.
+   - Montreal Forced Aligner (`mandarin_mfa` v3.0, MIT License)
+     https://github.com/MontrealCorpusTools/Montreal-Forced-Aligner
+
+4. v4.5 bilingual trunk and Taiwan FiLM adapters (assets fetched at
+   image build time by fetch_assets.py):
+   - kevinzhow/mili-tts v0.3.0 bilingual trunk (Apache License 2.0)
+     https://github.com/kevinzhow/mili-tts
+   - Jakevin/luroufan-tts v4.5 Taiwan adapters (Apache License 2.0)
+     https://github.com/Jakevin/luroufan-tts
+   - Common Voice 25 zh-TW Taiwan-accent corpus (CC0-1.0)
+   - LibriTTS-R English anchor data (CC-BY-4.0), attribution retained
+     here per its license terms.

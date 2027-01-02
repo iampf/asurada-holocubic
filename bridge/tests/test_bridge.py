@@ -505,14 +505,25 @@ class TestVoiceFx(unittest.TestCase):
     def test_tts_default_taiwan_local_no_cloud(self):
         from asurada_bridge.tts import ChainTTS, TW_PIPER_BASE
         cfg = Config()
-        self.assertEqual(cfg.tts_backend, "piper-tw")
+        self.assertEqual(cfg.tts_backend, "luroufan")
         self.assertFalse(cfg.tts_edge_fallback)
         self.assertIsNone(cfg.tts_pitch_semitones)  # auto per engine
+        self.assertEqual(cfg.tts_robot, 0.35)
+        self.assertEqual(cfg.tts_echo, 0.25)
+        self.assertEqual(cfg.tts_speed, 0.95)
         chain = ChainTTS(cfg)
         names = [n for n, *_ in chain.engines]
-        self.assertEqual(names, ["piper-tw", "piper"])  # no cloud
-        self.assertEqual(chain.engines[0][2], -6.0)     # female->male
+        # luroufan first, Piper fallback, no cloud
+        self.assertEqual(names, ["luroufan", "piper-tw", "piper"])
+        self.assertEqual(chain.engines[0][2], 0.0)   # already deep male
+        self.assertEqual(chain.engines[1][2], -4.0)  # female->male
         self.assertIn("colafly/piper_zh_tw", TW_PIPER_BASE)
+
+    def test_tts_piper_tw_backend_chain(self):
+        from asurada_bridge.tts import ChainTTS
+        cfg = Config(tts_backend="piper-tw")
+        self.assertEqual([n for n, *_ in ChainTTS(cfg).engines],
+                         ["piper-tw", "piper"])
 
     def test_tts_edge_backend_and_fallback_opt_in(self):
         from asurada_bridge.tts import ChainTTS

@@ -1,0 +1,35 @@
+{
+ "yomi": {
+  "name": "bin/yomi-db15d66508.gguf",
+  "size": 1454560
+ },
+ "trunk": {
+  "name": "bin/trunk-7d906c8c84.gguf",
+  "size": 5067648
+ },
+ "voices": [
+  {
+   "voice": "luroufan_boy",
+   "who": 0,
+   "film": true,
+   "file": {
+    "name": "bin/film-luroufan_boy-d397ca26ad.gguf",
+    "size": 128032
+   }
+  }
+ ],
+ "simd": {
+  "wasm": {
+   "name": "bin/simd-0c3b77254e.wasm",
+   "size": 1283846
+  },
+  "glue": "bin/simd-86cad7a2bf.js"
+ },
+ "relaxed": {
+  "wasm": {
+   "name": "bin/relaxed-504a09734f.wasm",
+   "size": 1286820
+  },
+  "glue": "bin/relaxed-86cad7a2bf.js"
+ }
+}

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+_DEFAULT_LUROUFAN_DIR = str(Path(__file__).resolve().parents[1] / "luroufan")
 
 
 def _get(name: str, default: str = "") -> str:
@@ -35,14 +38,17 @@ class Config:
     whisper_compute_type: str = "int8"
     mock_stt_text: str = "阿斯拉，測試一下"
 
-    # piper-tw = local Taiwanese-accent Piper (default, no cloud)
-    # piper    = local zh_CN chaowen male; edge = MS cloud zh-TW male
-    tts_backend: str = "piper-tw"
+    # luroufan = local Taiwan-accent deep male (default, no cloud)
+    # piper-tw = local Taiwanese-accent Piper; piper = local zh_CN
+    # chaowen male; edge = MS cloud zh-TW male
+    tts_backend: str = "luroufan"
+    luroufan_dir: str = _DEFAULT_LUROUFAN_DIR
+    luroufan_node: str = "node"
     tts_voice: str = "zh-TW-YunJheNeural"   # Edge voice (cloud)
     tts_edge_fallback: bool = False  # allow cloud Edge if local TTS fails
     piper_voice: str = "zh_CN-chaowen-medium"  # local Piper voice (male)
-    # None = auto per engine (piper-tw female base needs ~-6 to sound
-    # male; chaowen/Edge male ~-1.5). Set TTS_PITCH_SEMITONES to force.
+    # None = auto per engine (luroufan deep male 0; piper-tw female
+    # base -4; chaowen/Edge male -1.5). Set TTS_PITCH_SEMITONES to force.
     tts_pitch_semitones: float | None = None
     tts_robot: float = 0.35             # mechanical colour 0..1; 0 = off
     tts_speed: float = 0.95             # <1 slower/measured; 1 = original
@@ -80,6 +86,8 @@ class Config:
         c.whisper_compute_type = _get("WHISPER_COMPUTE_TYPE", c.whisper_compute_type)
         c.mock_stt_text = _get("MOCK_STT_TEXT", c.mock_stt_text)
         c.tts_backend = _get("TTS_BACKEND", c.tts_backend).lower()
+        c.luroufan_dir = _get("LUROUFAN_DIR", c.luroufan_dir)
+        c.luroufan_node = _get("LUROUFAN_NODE", c.luroufan_node)
         c.tts_voice = _get("TTS_VOICE", c.tts_voice)
         c.tts_edge_fallback = _get_bool(
             "TTS_EDGE_FALLBACK", c.tts_edge_fallback)

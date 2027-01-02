@@ -7,3 +7,6 @@ __pycache__/
 *.log
 config.json
 device-config.json
+# luroufan-tts assets: fetched at image build (fetch_assets.py), not vendored
+bridge/luroufan/bin/
+bridge/luroufan/files.json
